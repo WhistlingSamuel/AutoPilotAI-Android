@@ -55,7 +55,7 @@ class CaptureService : Service() {
         override fun run() {
             if (projection == null) return
             val image = reader?.acquireLatestImage()
-            if (image != null && busy.compareAndSet(false, true)) {
+            if (image != null && GameAccessibilityService.isAutomationRunning() && busy.compareAndSet(false, true)) {
                 try {
                     val plane = image.planes[0]
                     val paddedWidth = image.width + (plane.rowStride - plane.pixelStride * image.width) / plane.pixelStride
