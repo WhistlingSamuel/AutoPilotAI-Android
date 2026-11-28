@@ -4,7 +4,7 @@ A native Kotlin Android app designed for phones running Android 8.0 or newer.
 
 ## Included
 - Groq vision requests using screenshots captured with Android's MediaProjection consent.
-- A repeated observe → decide → tap/swipe loop, using the Llama 4 Scout vision model.
+- A repeated observe → decide → tap/swipe loop, using Groq's Qwen vision model.
 - A draggable floating control with PAUSE, RESUME, and STOP.
 - Accessibility gestures for taps and swipes.
 - Groq API key encrypted with an AES-GCM key held in Android Keystore.
