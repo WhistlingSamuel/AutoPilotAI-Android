@@ -8,6 +8,7 @@ A native Kotlin Android screen agent for Android 8.0+.
 - OpenRouter API using NVIDIA Nemotron 3.5 Super VL free endpoint by default.
 - JSON Schema-constrained actions to reduce malformed model responses.
 - Draggable floating controls with PAUSE, RESUME, STOP, and live output.
+- Floating overlay starts non-focusable so the underlying app keeps its input focus; it becomes focusable only while editing the task, then releases focus again.
 - Android Accessibility gestures.
 - OpenRouter API key encrypted locally with Android Keystore.
 
