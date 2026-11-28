@@ -227,7 +227,7 @@ class MainActivity : Activity() {
             setStatus("Task is empty.")
             return
         }
-        SessionConfig.task = task
+        SessionConfig.setTask(task)
         try {
             val service = Intent(this, CaptureService::class.java).apply {
                 putExtra(CaptureService.EXTRA_RESULT_CODE, resultCode)
