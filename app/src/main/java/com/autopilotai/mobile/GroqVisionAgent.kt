@@ -24,6 +24,7 @@ object GroqVisionAgent {
     fun inspect(apiKey: String, task: String, frame: Bitmap, callback: (Decision?) -> Unit) {
         val width = minOf(frame.width, 768)
         val safeFrame = Bitmap.createScaledBitmap(frame, width, (frame.height * (width.toFloat() / frame.width)).toInt().coerceAtLeast(1), true)
+        if (safeFrame !== frame) frame.recycle()
         executor.execute {
             var decision: Decision? = null
             try {
@@ -46,8 +47,8 @@ Confidence is 0..1. Use wait unless confidence is at least 0.78.
                     .put(JSONObject().put("type", "text").put("text", prompt))
                     .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$encoded")))
                 val body = JSONObject()
-                    .put("model", "meta-llama/llama-4-scout-17b-16e-instruct")
-                    .put("temperature", 0.1).put("max_tokens", 180)
+                    .put("model", "qwen/qwen3.8-27b")
+                    .put("temperature", 0.1).put("max_completion_tokens", 180)
                     .put("response_format", JSONObject().put("type", "json_object"))
                     .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
                 val conn = URL("https://api.groq.com/openai/v1/chat/completions").openConnection() as HttpURLConnection
