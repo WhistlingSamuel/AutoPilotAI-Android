@@ -31,7 +31,7 @@ class OverlayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        intent?.getStringExtra("task")?.let { SessionConfig.task = it }
+        intent?.getStringExtra("task")?.let { SessionConfig.setTask(it) }
         if (root != null) {
             taskEditor?.setText(SessionConfig.task)
             return START_NOT_STICKY
@@ -92,13 +92,13 @@ class OverlayService : Service() {
         }
         container.addView(editor, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
 
-        val apply = makeButton("APPLY TASK") {
+        val apply = makeButton("UPDATE TASK NOW") {
             val task = taskEditor?.text?.toString()?.trim().orEmpty()
             if (task.isBlank()) {
                 SessionBus.post("Task not changed: enter an instruction first.")
             } else {
-                SessionConfig.task = task
-                SessionBus.post("Task updated. It will be used on the next AI request.")
+                val revision = SessionConfig.setTask(task)
+                SessionBus.post("TASK UPDATED NOW (v$revision). Any old AI decision is being cancelled; the next screenshot uses this task.")
                 val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
                 imm.hideSoftInputFromWindow(taskEditor?.windowToken, 0)
                 taskEditor?.clearFocus()
