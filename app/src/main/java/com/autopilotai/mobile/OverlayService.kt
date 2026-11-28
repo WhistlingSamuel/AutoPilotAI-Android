@@ -208,7 +208,8 @@ class OverlayService : Service() {
         val params = layoutParams ?: return
         val baseFlags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        params.flags = baseFlags or if (focusable) 0 else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        params.flags = if (focusable) baseFlags
+        else baseFlags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         runCatching { root?.let { wm?.updateViewLayout(it, params) } }
     }
 
