@@ -1,34 +1,37 @@
 # AutoPilot AI — Native Android
 
-A native Kotlin Android app designed for phones running Android 8.0 or newer.
+A native Kotlin Android screen agent for Android 8.0+.
 
-## Included
-- Groq vision requests using screenshots captured with Android's MediaProjection consent.
-- A repeated observe → decide → tap/swipe loop, using Groq's Qwen vision model.
-- A draggable floating control with PAUSE, RESUME, and STOP.
-- Accessibility gestures for taps and swipes.
-- Groq API key encrypted with an AES-GCM key held in Android Keystore.
-- GitHub Actions workflow that builds a debug APK.
+## What it does
+- One natural-language task prompt. No game or mode selector.
+- Repeated screenshot → visual reasoning → tap/swipe → screenshot verification loop.
+- OpenRouter API using NVIDIA Nemotron 3.5 Super VL free endpoint by default.
+- JSON Schema-constrained actions to reduce malformed model responses.
+- Draggable floating controls with PAUSE, RESUME, STOP, and live output.
+- Android Accessibility gestures.
+- OpenRouter API key encrypted locally with Android Keystore.
 
 ## Build an APK
-1. Open the repository's **Actions** tab.
-2. Open the latest **Build AutoPilot AI APK** workflow run.
-3. When it finishes, download the **AutoPilotAI-debug-apk** artifact.
-4. Extract the ZIP and install `app-debug.apk` on the Android phone.
+1. Open the repository's Actions tab.
+2. Open the latest Build AutoPilot AI APK workflow run.
+3. Download the AutoPilotAI-debug-apk artifact.
+4. Extract the ZIP and install app-debug.apk.
 
-The artifact is a debug build, not a Play Store release. GitHub workflow artifacts are temporary and expire after 7 days.
+The artifact is a debug build, not a Play Store release. Workflow artifacts expire after 7 days.
 
 ## First launch
-1. Enter your Groq API key and choose **SAVE ENCRYPTED KEY**.
-2. Enter one clear goal (for example, a simple task in an app you control).
+1. Paste your OpenRouter key (starts with sk-or-v1-) and press SAVE ENCRYPTED KEY.
+2. Type a normal-language goal, such as "Scroll through the feed and stop when you reach cooking videos" or "Solve the visible Wordle puzzle."
 3. Enable AutoPilot AI under Android Accessibility settings.
 4. Allow display over other apps.
-5. Press **START AI SESSION** and approve Android's screen-capture prompt.
-6. Use the floating PAUSE/RESUME and STOP controls.
+5. Press START and approve Android's screen-capture prompt.
+6. Open the app you want it to use. Use floating PAUSE, RESUME, and STOP controls.
 
-## Important limits
-- The app can only issue taps and swipes; it does not type text or solve every game.
-- Vision decisions depend on the selected Groq model being available to your account and may be wrong. Low-confidence decisions are ignored.
-- Screenshots are sent to Groq's API for analysis. Do not use it on private messages, passwords, payment screens, or sensitive content.
-- Use only on apps and games where automation is allowed. It does not bypass anti-cheat or other protections.
-- This is an unsigned debug APK and has not been physically tested on every Android device. Android may restrict overlays, accessibility gestures, or background operation depending on device settings.
+## Limits and privacy
+- Free model access is rate-limited and may sometimes be unavailable. It is not unlimited.
+- The agent makes one visual decision per request. Fast real-time games such as Subway Surfers may be too quick for a cloud screenshot loop and are not guaranteed to be played well.
+- It can tap and swipe but does not type directly into arbitrary text fields.
+- The model can misread screens or make incorrect decisions. Keep STOP available.
+- Screenshots are sent to OpenRouter for analysis. Do not use it on private messages, credentials, payment screens, or sensitive content.
+- Use only in apps and games where automation is permitted. It does not bypass anti-cheat or app protections.
+- This is an unsigned debug APK and has not been physically tested on every Android device. Android may restrict overlays, accessibility gestures, or background operation.
