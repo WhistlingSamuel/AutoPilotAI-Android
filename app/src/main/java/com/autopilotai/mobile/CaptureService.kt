@@ -25,7 +25,7 @@ class CaptureService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createNotification()
         task = intent?.getStringExtra("task").orEmpty()
-        apiKey = getSharedPreferences("secure_settings", MODE_PRIVATE).getString("groq_key", "").orEmpty()
+        apiKey = SecretStore.read(this)
         val resultCode = intent?.getIntExtra("resultCode", Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
         val data = if (Build.VERSION.SDK_INT >= 33)
             intent?.getParcelableExtra("projectionData", Intent::class.java)
