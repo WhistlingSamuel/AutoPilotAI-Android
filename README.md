@@ -1,35 +1,34 @@
-# AutoPilot AI — Android native starter
+# AutoPilot AI — Native Android
 
-This is a directly authored Android/Kotlin project scaffold for a Motorola Android phone.
+A native Kotlin Android app designed for phones running Android 8.0 or newer.
 
-## Current implementation status
+## Included
+- Groq vision requests using screenshots captured with Android's MediaProjection consent.
+- A repeated observe → decide → tap/swipe loop, using the Llama 4 Scout vision model.
+- A draggable floating control with PAUSE, RESUME, and STOP.
+- Accessibility gestures for taps and swipes.
+- Groq API key encrypted with an AES-GCM key held in Android Keystore.
+- GitHub Actions workflow that builds a debug APK.
 
-Implemented in this starter:
-- Native Android app shell.
-- Android screen-capture consent flow and foreground capture service.
-- Floating overlay STOP button using the Android overlay permission.
-- Accessibility service declaration and bounded tap gesture helper.
-- Local preference field for the Groq key.
-- GitHub Actions workflow that builds a debug APK and uploads it as an artifact.
+## Build an APK
+1. Open the repository's **Actions** tab.
+2. Open the latest **Build AutoPilot AI APK** workflow run.
+3. When it finishes, download the **AutoPilotAI-debug-apk** artifact.
+4. Extract the ZIP and install `app-debug.apk` on the Android phone.
 
-Not yet implemented:
-- Groq vision request loop and JSON action planner.
-- Secure encrypted key storage (the current starter uses app-private preferences; do not treat this as encrypted).
-- Automatic AI action execution, action verification, and game-specific profiles.
-- Dragging the floating STOP control and richer pause/resume UI.
-- Production signing and release APK.
+The artifact is a debug build, not a Play Store release. GitHub workflow artifacts are temporary and expire after 7 days.
 
-This is deliberately labelled a starter, not a finished autonomous agent. The capture service currently captures frames locally and does not upload them. The tap helper is not called by an AI loop.
+## First launch
+1. Enter your Groq API key and choose **SAVE ENCRYPTED KEY**.
+2. Enter one clear goal (for example, a simple task in an app you control).
+3. Enable AutoPilot AI under Android Accessibility settings.
+4. Allow display over other apps.
+5. Press **START AI SESSION** and approve Android's screen-capture prompt.
+6. Use the floating PAUSE/RESUME and STOP controls.
 
-## Build without Replit Agent
-1. Create a new GitHub repository named `AutoPilotAI-Android`.
-2. Upload the contents of this folder to the repository root.
-3. Open the repository's **Actions** tab.
-4. Run **Build AutoPilot AI APK** (or push to `main`).
-5. When complete, open the workflow run, download the `AutoPilotAI-debug-apk` artifact, unzip it, and install the APK on the Motorola.
-
-## Android permissions
-Android will require you to explicitly approve screen capture, display-over-other-apps, and Accessibility access. Keep the persistent notification visible and use STOP whenever needed. Do not use this to bypass game protections or automate actions prohibited by a game's rules.
-
-## Important
-The Groq API key field in this starter is only stored in app-private preferences and is not yet encrypted. Do not use a valuable API key until encrypted storage and the Groq request loop are added. Never commit an API key to GitHub.
+## Important limits
+- The app can only issue taps and swipes; it does not type text or solve every game.
+- Vision decisions depend on the selected Groq model being available to your account and may be wrong. Low-confidence decisions are ignored.
+- Screenshots are sent to Groq's API for analysis. Do not use it on private messages, passwords, payment screens, or sensitive content.
+- Use only on apps and games where automation is allowed. It does not bypass anti-cheat or other protections.
+- This is an unsigned debug APK and has not been physically tested on every Android device. Android may restrict overlays, accessibility gestures, or background operation depending on device settings.
