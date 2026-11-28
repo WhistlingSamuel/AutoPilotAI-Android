@@ -30,4 +30,21 @@ object SessionBus {
 }
 object SessionConfig {
     @Volatile var task: String = ""
+        private set
+    @Volatile var taskRevision: Long = 0L
+        private set
+    @Volatile var onTaskChanged: (() -> Unit)? = null
+
+    @Synchronized
+    fun setTask(value: String): Long {
+        val cleaned = value.trim()
+        if (cleaned == task) return taskRevision
+        task = cleaned
+        taskRevision += 1L
+        runCatching { onTaskChanged?.invoke() }
+        return taskRevision
+    }
+
+    @Synchronized
+    fun snapshotTask(): Pair<String, Long> = task to taskRevision
 }
