@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">AutoPilot AI</string>
+    <string name="accessibility_description">Allows AutoPilot AI to perform gestures only during a session you start.</string>
+</resources>
