@@ -49,7 +49,7 @@ class CaptureService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (projection != null) {
-            intent?.getStringExtra(EXTRA_TASK)?.let { SessionConfig.task = it }
+            intent?.getStringExtra(EXTRA_TASK)?.let { SessionConfig.setTask(it) }
             SessionBus.post("Capture service is already active.")
             return START_NOT_STICKY
         }
@@ -57,10 +57,10 @@ class CaptureService : Service() {
         try {
             startCaptureNotification()
             SessionBus.post("Capture service started. Validating setup...")
-            SessionConfig.task = intent?.getStringExtra(EXTRA_TASK)?.trim().orEmpty()
+            SessionConfig.setTask(intent?.getStringExtra(EXTRA_TASK).orEmpty())
             apiKey = SecretStore.read(this)
 
-            if (apiKey.isBlank()) return fail("No saved OpenRouter API key. Return to the app and save it.")
+            if (!apiKey.startsWith("gsk_")) return fail("No valid-looking Groq API key is saved. Return to the app and save your Groq key.")
             if (SessionConfig.task.isBlank()) return fail("Task is empty. Type a task before starting.")
             if (!GameAccessibilityService.isConnected()) {
                 return fail("Accessibility is not connected. Re-enable AutoPilot AI in Android Accessibility settings.")
@@ -109,6 +109,7 @@ class CaptureService : Service() {
             )
             if (virtualDisplay == null) return fail("Android failed to create the virtual display.")
 
+            SessionConfig.onTaskChanged = { GroqVisionAgent.cancelCurrentRequest() }
             GroqVisionAgent.resetSession()
             if (!GameAccessibilityService.startAutomation()) {
                 return fail("Accessibility disconnected while starting. Reconnect it and try again.")
@@ -165,12 +166,16 @@ class CaptureService : Service() {
         if (bitmap == null) return
 
         noFrameReported = false
-        val taskSnapshot = SessionConfig.task
-        SessionBus.post("Screenshot captured off the UI thread. Sending image to OpenRouter...")
+        val (taskSnapshot, revisionSnapshot) = SessionConfig.snapshotTask()
+        SessionBus.post("Screen scanned. Sending screenshot to Groq Vision...")
         GroqVisionAgent.inspect(apiKey, taskSnapshot, bitmap) { result ->
             main.post {
                 requestBusy.set(false)
                 if (projection == null || !GameAccessibilityService.isRunning() || GameAccessibilityService.isPaused()) {
+                    return@post
+                }
+                if (revisionSnapshot != SessionConfig.taskRevision) {
+                    SessionBus.post("Old scan discarded. The updated task is active; analysing a fresh screenshot.")
                     return@post
                 }
                 handleAgentResult(result)
@@ -276,6 +281,7 @@ class CaptureService : Service() {
         reader = null
         projection = null
         apiKey = ""
+        SessionConfig.onTaskChanged = null
         SessionBus.post("Capture service stopped.")
         if (Build.VERSION.SDK_INT >= 24) {
             val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
