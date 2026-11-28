@@ -213,7 +213,7 @@ Keep the reason concise. Do not output markdown or code fences.
                 SessionBus.post("Groq parsed ${accepted.action.uppercase()} decision in ${SystemClock.elapsedRealtime() - requestStartedAt} ms.")
                 callback(AgentResult(decision = accepted))
             } catch (e: Exception) {
-                SessionBus.post("Groq pipeline failed after ${SystemClock.elapsedRealtime() - requestStartedAt} ms: ${e.javaClass.simpleName}: ${(e.message ?: "Request failed").take(220)}")
+                if (SessionConfig.taskRevision == taskRevision) SessionBus.post("Groq pipeline failed after ${SystemClock.elapsedRealtime() - requestStartedAt} ms: ${e.javaClass.simpleName}: ${(e.message ?: "Request failed").take(220)}")
                 callback(AgentResult(error = e.javaClass.simpleName + ": " + (e.message ?: "Request failed").take(420)))
             } finally {
                 if (activeConnection === connection) activeConnection = null
