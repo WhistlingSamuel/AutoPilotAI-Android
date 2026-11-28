@@ -109,7 +109,10 @@ class CaptureService : Service() {
             )
             if (virtualDisplay == null) return fail("Android failed to create the virtual display.")
 
-            SessionConfig.onTaskChanged = { GroqVisionAgent.cancelCurrentRequest() }
+            SessionConfig.onTaskChanged = {
+                lastRequestAt = 0L
+                GroqVisionAgent.cancelCurrentRequest()
+            }
             GroqVisionAgent.resetSession()
             if (!GameAccessibilityService.startAutomation()) {
                 return fail("Accessibility disconnected while starting. Reconnect it and try again.")
@@ -168,7 +171,7 @@ class CaptureService : Service() {
         noFrameReported = false
         val (taskSnapshot, revisionSnapshot) = SessionConfig.snapshotTask()
         SessionBus.post("Screen scanned. Sending screenshot to Groq Vision...")
-        GroqVisionAgent.inspect(apiKey, taskSnapshot, bitmap) { result ->
+        GroqVisionAgent.inspect(apiKey, taskSnapshot, revisionSnapshot, bitmap) { result ->
             main.post {
                 requestBusy.set(false)
                 if (projection == null || !GameAccessibilityService.isRunning() || GameAccessibilityService.isPaused()) {
