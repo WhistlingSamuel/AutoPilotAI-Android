@@ -17,6 +17,7 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
@@ -36,6 +37,8 @@ class CaptureService : Service() {
     private var reader: ImageReader? = null
     private var virtualDisplay: VirtualDisplay? = null
     private val main = Handler(Looper.getMainLooper())
+    private var captureThread: HandlerThread? = null
+    private var captureHandler: Handler? = null
     private val requestBusy = AtomicBoolean(false)
     @Volatile private var apiKey: String = ""
     private var lastRequestAt = 0L
@@ -89,8 +92,10 @@ class CaptureService : Service() {
             val metrics = resources.displayMetrics
             val width = metrics.widthPixels.coerceAtLeast(1)
             val height = metrics.heightPixels.coerceAtLeast(1)
+            captureThread = HandlerThread("AutoPilot-Capture").also { it.start() }
+            captureHandler = Handler(captureThread!!.looper)
             reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-            reader?.setOnImageAvailableListener({ source -> onFrameAvailable(source) }, main)
+            reader?.setOnImageAvailableListener({ source -> onFrameAvailable(source) }, captureHandler)
 
             virtualDisplay = projection?.createVirtualDisplay(
                 "AutoPilotAI-Screen",
@@ -161,7 +166,7 @@ class CaptureService : Service() {
 
         noFrameReported = false
         val taskSnapshot = SessionConfig.task
-        SessionBus.post("Screenshot captured. Sending image to OpenRouter...")
+        SessionBus.post("Screenshot captured off the UI thread. Sending image to OpenRouter...")
         GroqVisionAgent.inspect(apiKey, taskSnapshot, bitmap) { result ->
             main.post {
                 requestBusy.set(false)
@@ -260,6 +265,10 @@ class CaptureService : Service() {
         GameAccessibilityService.stopAutomation()
         requestBusy.set(false)
         reader?.setOnImageAvailableListener(null, null)
+        captureHandler?.removeCallbacksAndMessages(null)
+        captureThread?.quitSafely()
+        captureThread = null
+        captureHandler = null
         virtualDisplay?.release()
         reader?.close()
         projection?.let { runCatching { it.stop() } }
