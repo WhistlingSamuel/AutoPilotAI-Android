@@ -53,7 +53,7 @@ object GroqVisionAgent {
         }
     }
 
-    fun inspect(apiKey: String, task: String, source: Bitmap, callback: (AgentResult) -> Unit) {
+    fun inspect(apiKey: String, task: String, taskRevision: Long, source: Bitmap, callback: (AgentResult) -> Unit) {
         executor.execute {
             var connection: HttpURLConnection? = null
             var scaled: Bitmap? = null
@@ -61,6 +61,7 @@ object GroqVisionAgent {
             try {
                 if (!apiKey.startsWith("gsk_")) throw IllegalStateException("Groq API key is missing or has the wrong format.")
                 if (task.isBlank()) throw IllegalStateException("Task text is empty.")
+                if (SessionConfig.taskRevision != taskRevision) throw IllegalStateException("Task changed before screenshot analysis started.")
 
                 val targetWidth = minOf(source.width, 768)
                 scaled = if (source.width > targetWidth) {
@@ -100,6 +101,8 @@ Never enter credentials, make purchases, send messages, publish content, or bypa
 
 Keep the reason concise. Do not output markdown or code fences.
 """.trimIndent()
+
+                if (SessionConfig.taskRevision != taskRevision) throw IllegalStateException("Task changed before the Groq request was sent.")
 
                 val content = JSONArray()
                     .put(JSONObject().put("type", "text").put("text", instructions))
@@ -146,6 +149,10 @@ Keep the reason concise. Do not output markdown or code fences.
                     setRequestProperty("Accept", "application/json")
                 }
                 activeConnection = connection
+                if (SessionConfig.taskRevision != taskRevision) {
+                    connection?.disconnect()
+                    throw IllegalStateException("Task changed before the Groq request was sent.")
+                }
                 SessionBus.post("Groq request sent to $MODEL (${jpeg.size / 1024} KB screenshot).")
                 connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
 
@@ -197,6 +204,7 @@ Keep the reason concise. Do not output markdown or code fences.
                     confidence = confidence,
                     reason = json.optString("reason", action).take(220)
                 )
+                if (SessionConfig.taskRevision != taskRevision) throw IllegalStateException("Task changed while Groq was analysing. Discarding this result.")
                 val accepted = if (confidence >= 0.68) decision else decision.copy(
                     action = "wait",
                     reason = "Low confidence. Waiting for a clearer screen."
