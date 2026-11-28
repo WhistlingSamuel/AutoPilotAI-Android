@@ -16,6 +16,9 @@ class GameAccessibilityService : AccessibilityService() {
         @Volatile private var instance: GameAccessibilityService? = null
         @Volatile private var running = false
         fun stopAutomation() { running = false; GroqVisionAgent.stop() }
+        fun pauseAutomation() { running = false }
+        fun resumeAutomation() { if (instance != null) running = true }
+        fun isAutomationRunning() = running
         fun beginSession() { running = true; GroqVisionAgent.start() }
 
         fun tap(x: Float, y: Float) {
