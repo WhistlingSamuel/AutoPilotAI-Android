@@ -58,10 +58,10 @@ class MainActivity : Activity() {
         }
 
         addLabel("AUTOPILOT AI", 25f, Color.WHITE)
-        addLabel("SCREEN ASSISTANT / LIVE SESSION")
-        addLabel("GROQ API KEY")
+        addLabel("UNIVERSAL SCREEN ASSISTANT")
+        addLabel("OPENROUTER API KEY")
         apiKeyInput = EditText(this).apply {
-            hint = "gsk_..."
+            hint = "sk-or-v1-..."
             setTextColor(Color.WHITE)
             setHintTextColor(Color.GRAY)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -70,14 +70,14 @@ class MainActivity : Activity() {
 
         addButton("SAVE ENCRYPTED KEY") {
             val value = apiKeyInput.text.toString().trim()
-            if (!value.startsWith("gsk_") || value.length < 20) {
-                setStatus("Enter your Groq key first.")
+            if (!value.startsWith("sk-or-v1-") || value.length < 30) {
+                setStatus("Enter a valid-looking OpenRouter key (sk-or-v1-...).")
             } else {
                 try {
                     SecretStore.save(this, value)
                     apiKeyInput.setText("")
-                    setStatus("Key encrypted and saved on this device.")
-                    SessionBus.post("Groq API key saved.")
+                    setStatus("OpenRouter key encrypted and saved on this device.")
+                    SessionBus.post("OpenRouter API key saved.")
                 } catch (e: Exception) {
                     setStatus("Key save failed: ${e.javaClass.simpleName}: ${e.message}")
                 }
@@ -90,9 +90,9 @@ class MainActivity : Activity() {
             SessionBus.post("Saved API key cleared.")
         }
 
-        addLabel("TASK")
+        addLabel("WHAT SHOULD I DO?")
         taskInput = EditText(this).apply {
-            hint = "Describe one clear task for the assistant..."
+            hint = "Example: Play Subway Surfers and avoid obstacles..."
             setTextColor(Color.WHITE)
             setHintTextColor(Color.GRAY)
             minLines = 3
@@ -109,14 +109,14 @@ class MainActivity : Activity() {
                 startOverlay(SessionConfig.task)
             }
         }
-        addButton("START SCREEN RECORD + AI") {
+        addButton("START") {
             if (SecretStore.read(this).isBlank()) {
                 setStatus("No saved API key. Save it first.")
                 return@addButton
             }
             val task = taskInput.text.toString().trim()
             if (task.isBlank()) {
-                setStatus("Write a task first.")
+                setStatus("Describe what you want the AI to do.")
                 return@addButton
             }
             if (!ensureOverlayPermission()) return@addButton
@@ -175,7 +175,7 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.rgb(17, 17, 17))
         }
         root.addView(logScroll, LinearLayout.LayoutParams(-1, dp(190)))
-        addLabel("Screen images are sent to Groq for analysis. Only use this on apps where automation is permitted. Stop on private messages, login screens, payments, or unexpected prompts.")
+        addLabel("Screenshots are sent to OpenRouter for analysis. Only use this on apps where automation is permitted. Stop on private messages, login screens, payments, or unexpected prompts.")
 
         setContentView(ScrollView(this).apply { addView(root) })
         SessionBus.addListener(logListener)
@@ -235,7 +235,7 @@ class MainActivity : Activity() {
                 putExtra(CaptureService.EXTRA_TASK, task)
             }
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(service) else startService(service)
-            setStatus("Capture service starting. Watch LIVE OUTPUT and the floating panel.")
+            setStatus("Capture service starting. Watch LIVE OUTPUT and the floating controls.")
             SessionBus.post("Capture service launch requested.")
         } catch (e: Exception) {
             setStatus("Capture start failed: ${e.javaClass.simpleName}: ${e.message}")
