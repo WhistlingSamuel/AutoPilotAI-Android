@@ -33,7 +33,7 @@ class GameAccessibilityService : AccessibilityService() {
         fun isRunning(): Boolean = running
         fun isPaused(): Boolean = paused
         fun startAutomation(): Boolean {
-            if (instance == null) return false
+            if (instance == null || !CaptureService.isCaptureActive()) return false
             paused = false
             running = true
             SessionBus.post("Automation enabled.")
@@ -45,7 +45,7 @@ class GameAccessibilityService : AccessibilityService() {
             SessionBus.post("Automation paused.")
         }
         fun resumeAutomation(): Boolean {
-            if (instance == null) return false
+            if (instance == null || !CaptureService.isCaptureActive()) return false
             running = true
             paused = false
             SessionBus.post("Automation resumed.")
