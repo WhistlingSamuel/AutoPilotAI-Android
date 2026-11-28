@@ -57,7 +57,7 @@ class CaptureService : Service() {
             SessionConfig.task = intent?.getStringExtra(EXTRA_TASK)?.trim().orEmpty()
             apiKey = SecretStore.read(this)
 
-            if (apiKey.isBlank()) return fail("No saved Groq API key. Return to the app and save it.")
+            if (apiKey.isBlank()) return fail("No saved OpenRouter API key. Return to the app and save it.")
             if (SessionConfig.task.isBlank()) return fail("Task is empty. Type a task before starting.")
             if (!GameAccessibilityService.isConnected()) {
                 return fail("Accessibility is not connected. Re-enable AutoPilot AI in Android Accessibility settings.")
@@ -104,11 +104,13 @@ class CaptureService : Service() {
             )
             if (virtualDisplay == null) return fail("Android failed to create the virtual display.")
 
+            GroqVisionAgent.resetSession()
             if (!GameAccessibilityService.startAutomation()) {
                 return fail("Accessibility disconnected while starting. Reconnect it and try again.")
             }
             noFrameReported = false
-            SessionBus.post("Screen capture is active (${width}x$height). Waiting for a frame...")
+            SessionBus.post("Screen capture is active (${width}x$height). Open the app you described.")
+            SessionBus.post("AI loop ready. It will inspect, act, and check the next screen until STOP.")
             return START_NOT_STICKY
         } catch (e: Exception) {
             return fail("Startup exception: ${e.javaClass.simpleName}: ${e.message ?: "no details"}")
@@ -159,7 +161,7 @@ class CaptureService : Service() {
 
         noFrameReported = false
         val taskSnapshot = SessionConfig.task
-        SessionBus.post("Screenshot captured. Sending image to Groq...")
+        SessionBus.post("Screenshot captured. Sending image to OpenRouter...")
         GroqVisionAgent.inspect(apiKey, taskSnapshot, bitmap) { result ->
             main.post {
                 requestBusy.set(false)
