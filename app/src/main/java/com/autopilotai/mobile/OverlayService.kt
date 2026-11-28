@@ -45,7 +45,6 @@ class OverlayService : Service() {
         try {
             buildPanel()
             SessionBus.addListener(listener)
-            SessionBus.snapshot().takeLast(35).forEach { appendLine(it) }
             SessionBus.post("Floating control panel ready.")
         } catch (e: Exception) {
             SessionBus.post("Could not create floating panel: ${e.javaClass.simpleName}: ${e.message}")
