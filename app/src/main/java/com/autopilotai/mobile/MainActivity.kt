@@ -180,7 +180,6 @@ class MainActivity : Activity() {
 
         setContentView(ScrollView(this).apply { addView(root) })
         SessionBus.addListener(logListener)
-        SessionBus.snapshot().takeLast(60).forEach { logListener(it) }
     }
 
     private fun startOverlay(task: String) {
