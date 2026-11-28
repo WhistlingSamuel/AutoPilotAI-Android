@@ -2,6 +2,7 @@ package com.autopilotai.mobile
 
 import android.app.*
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -104,9 +105,14 @@ class CaptureService : Service() {
             nm.createNotificationChannel(NotificationChannel(channel, "AutoPilot screen capture", NotificationManager.IMPORTANCE_LOW))
         val notification = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, channel)
             else @Suppress("DEPRECATION") Notification.Builder(this)
-        startForeground(73, notification.setContentTitle("AutoPilot AI active")
+        val built = notification.setContentTitle("AutoPilot AI active")
             .setContentText("AI screen control is running. Stop from the floating control.")
-            .setSmallIcon(android.R.drawable.ic_media_play).build())
+            .setSmallIcon(android.R.drawable.ic_media_play).build()
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(73, built, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } else {
+            startForeground(73, built)
+        }
     }
 
     override fun onDestroy() {
