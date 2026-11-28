@@ -9,6 +9,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.ArrayDeque
 import java.util.concurrent.Executors
+import android.os.SystemClock
 
 object GroqVisionAgent {
     private const val ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
@@ -47,6 +48,7 @@ object GroqVisionAgent {
         executor.execute {
             var connection: HttpURLConnection? = null
             var scaled: Bitmap? = null
+            val requestStartedAt = SystemClock.elapsedRealtime()
             try {
                 if (apiKey.isBlank()) throw IllegalStateException("No OpenRouter API key is saved.")
                 if (task.isBlank()) throw IllegalStateException("Task text is empty.")
@@ -136,9 +138,11 @@ Keep the reason concise. Do not output markdown or code fences.
                     setRequestProperty("HTTP-Referer", "https://github.com/WhistlingSamuel/AutoPilotAI-Android")
                     setRequestProperty("X-Title", "AutoPilot AI")
                 }
+                SessionBus.post("AI request sent to $MODEL (${jpeg.size / 1024} KB screenshot).")
                 connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
 
                 val status = connection.responseCode
+                SessionBus.post("AI server responded: HTTP $status after ${SystemClock.elapsedRealtime() - requestStartedAt} ms.")
                 val responseText = (if (status in 200..299) connection.inputStream else connection.errorStream)
                     ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
 
@@ -190,8 +194,10 @@ Keep the reason concise. Do not output markdown or code fences.
                     reason = "Low confidence. Waiting for a clearer screen."
                 )
                 rememberAction(accepted.action + ": " + accepted.reason)
+                SessionBus.post("AI parsed ${accepted.action.uppercase()} decision in ${SystemClock.elapsedRealtime() - requestStartedAt} ms.")
                 callback(AgentResult(decision = accepted))
             } catch (e: Exception) {
+                SessionBus.post("AI pipeline failed after ${SystemClock.elapsedRealtime() - requestStartedAt} ms: ${e.javaClass.simpleName}: ${(e.message ?: "Request failed").take(220)}")
                 callback(AgentResult(error = e.javaClass.simpleName + ": " + (e.message ?: "Request failed").take(420)))
             } finally {
                 connection?.disconnect()
