@@ -7,9 +7,13 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.ArrayDeque
 import java.util.concurrent.Executors
 
 object GroqVisionAgent {
+    private const val ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
+    private const val MODEL = "nvidia/nemotron-3.5-super-vl:free"
+
     data class Decision(
         val action: String,
         val x: Float = 0f,
@@ -23,13 +27,28 @@ object GroqVisionAgent {
     data class AgentResult(val decision: Decision? = null, val error: String? = null)
 
     private val executor = Executors.newSingleThreadExecutor()
+    private val recentActions = ArrayDeque<String>()
+
+    @Synchronized
+    private fun rememberAction(action: String) {
+        recentActions.addLast(action.take(180))
+        while (recentActions.size > 5) recentActions.removeFirst()
+    }
+
+    @Synchronized
+    private fun actionHistory(): String =
+        recentActions.toList().joinToString("\n").ifBlank { "No previous actions." }
+
+    fun resetSession() {
+        synchronized(this) { recentActions.clear() }
+    }
 
     fun inspect(apiKey: String, task: String, source: Bitmap, callback: (AgentResult) -> Unit) {
         executor.execute {
             var connection: HttpURLConnection? = null
             var scaled: Bitmap? = null
             try {
-                if (apiKey.isBlank()) throw IllegalStateException("No Groq API key is saved.")
+                if (apiKey.isBlank()) throw IllegalStateException("No OpenRouter API key is saved.")
                 if (task.isBlank()) throw IllegalStateException("Task text is empty.")
 
                 val targetWidth = minOf(source.width, 768)
@@ -43,54 +62,79 @@ object GroqVisionAgent {
                 } else source
 
                 val jpeg = ByteArrayOutputStream().use { stream ->
-                    scaled.compress(Bitmap.CompressFormat.JPEG, 68, stream)
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 72, stream)
                     stream.toByteArray()
                 }
                 if (jpeg.isEmpty()) throw IllegalStateException("Screenshot conversion produced an empty image.")
                 val base64 = Base64.encodeToString(jpeg, Base64.NO_WRAP)
 
                 val instructions = """
-You are a cautious visual assistant operating the user's own device during a session they explicitly started.
-USER TASK: ${task.take(700)}
+You are AutoPilot, a visual AI agent controlling the user's screen only during a session they explicitly started.
 
-Look at the screenshot and choose only ONE next action.
-Return exactly one JSON object with these keys:
-{"action":"tap|swipe|wait|stop","x":0,"y":0,"end_x":0,"end_y":0,"duration_ms":400,"confidence":0.0,"reason":"short explanation"}
+USER'S GOAL:
+""" + task.take(1200) + """
 
-Coordinates are normalized integers from 0 to 1000, origin at the top-left of the FULL screenshot.
-For tap use x and y. For swipe use x,y,end_x,end_y. duration_ms must be 200 to 1000.
-confidence must be a number from 0 to 1.
-Use wait if the screen is unclear, loading, or the task does not indicate a safe next action.
-Use stop immediately if you see a login, password field, permission request, payment, purchase, personal conversation, sensitive personal data, or unexpected system dialog.
-Never type text, never enter credentials, never make purchases, and never try to bypass app/game protections.
-A floating AutoPilot control panel may be visible; do not interact with it. Do not tap controls belonging to that panel.
-If uncertain, return action wait and low confidence.
+This is one general-purpose task prompt. Infer the app and task from the screenshot. Do not ask the user to select a mode. Continue pursuing the goal across screenshots until it is complete or the user stops the session.
+
+RECENT ACTIONS:
+""" + actionHistory() + """
+
+Inspect the current screenshot carefully. Identify the app, visible controls, objects, current state, and what changed after previous actions. Choose exactly ONE next action, then wait for a new screenshot to verify the result. Do not repeat an action that appears to have had no effect.
+
+Return one JSON object matching the required schema. Coordinates are normalized from 0 to 1000, origin at the top-left of the full screenshot. For tap use x/y. For swipe use x/y and end_x/end_y. duration_ms is 200 to 1000. confidence is 0 to 1.
+
+Use wait if the screen is loading, an animation is in progress, or the next action is unclear. Use stop when the goal is complete, cannot be continued, or the screen shows a login, credential entry, permission prompt, payment/purchase, private conversation, sensitive personal information, or unexpected system dialog.
+
+Never enter credentials, make purchases, send messages, publish content, or bypass app/game protections. Never tap the floating AutoPilot panel. For text tasks, use visible on-screen controls only; do not invent letters or text. If uncertain, wait.
+
+Keep the reason concise. Do not output markdown or code fences.
 """.trimIndent()
 
                 val content = JSONArray()
                     .put(JSONObject().put("type", "text").put("text", instructions))
-                    .put(
-                        JSONObject()
-                            .put("type", "image_url")
-                            .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$base64"))
-                    )
+                    .put(JSONObject().put("type", "image_url").put(
+                        "image_url", JSONObject().put("url", "data:image/jpeg;base64,$base64")
+                    ))
+
+                val schema = JSONObject()
+                    .put("type", "object")
+                    .put("properties", JSONObject()
+                        .put("action", JSONObject().put("type", "string")
+                            .put("enum", JSONArray().put("tap").put("swipe").put("wait").put("stop")))
+                        .put("x", JSONObject().put("type", "integer").put("minimum", 0).put("maximum", 1000))
+                        .put("y", JSONObject().put("type", "integer").put("minimum", 0).put("maximum", 1000))
+                        .put("end_x", JSONObject().put("type", "integer").put("minimum", 0).put("maximum", 1000))
+                        .put("end_y", JSONObject().put("type", "integer").put("minimum", 0).put("maximum", 1000))
+                        .put("duration_ms", JSONObject().put("type", "integer").put("minimum", 200).put("maximum", 1000))
+                        .put("confidence", JSONObject().put("type", "number").put("minimum", 0).put("maximum", 1))
+                        .put("reason", JSONObject().put("type", "string")))
+                    .put("required", JSONArray().put("action").put("x").put("y").put("end_x").put("end_y")
+                        .put("duration_ms").put("confidence").put("reason"))
+                    .put("additionalProperties", false)
 
                 val payload = JSONObject()
-                    .put("model", "qwen/qwen3.8-27b")
-                    .put("temperature", 0.2)
-                    .put("max_completion_tokens", 512)
-                    .put("response_format", JSONObject().put("type", "json_object"))
+                    .put("model", MODEL)
+                    .put("temperature", 0.15)
+                    .put("max_tokens", 700)
+                    .put("response_format", JSONObject()
+                        .put("type", "json_schema")
+                        .put("json_schema", JSONObject()
+                            .put("name", "autopilot_screen_action")
+                            .put("strict", true)
+                            .put("schema", schema)))
                     .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
 
-                connection = (URL("https://api.groq.com/openai/v1/chat/completions").openConnection() as HttpURLConnection).apply {
+                connection = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 20000
-                    readTimeout = 45000
+                    readTimeout = 60000
                     doOutput = true
                     useCaches = false
                     setRequestProperty("Authorization", "Bearer $apiKey")
                     setRequestProperty("Content-Type", "application/json")
                     setRequestProperty("Accept", "application/json")
+                    setRequestProperty("HTTP-Referer", "https://github.com/WhistlingSamuel/AutoPilotAI-Android")
+                    setRequestProperty("X-Title", "AutoPilot AI")
                 }
                 connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
 
@@ -99,31 +143,37 @@ If uncertain, return action wait and low confidence.
                     ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
 
                 if (status !in 200..299) {
-                    val message = try {
-                        JSONObject(responseText).optJSONObject("error")?.optString("message")
-                    } catch (_: Exception) { null }
-                    throw IllegalStateException("Groq HTTP $status: ${message?.take(220) ?: responseText.take(220)}")
+                    val errorObject = try { JSONObject(responseText).optJSONObject("error") } catch (_: Exception) { null }
+                    val message = errorObject?.optString("message").orEmpty().ifBlank { responseText }
+                    val hint = when (status) {
+                        401, 403 -> "Check that this is your OpenRouter key and that it is active."
+                        402 -> "The selected provider is unavailable for this account."
+                        404 -> "The selected model is unavailable. Check the model ID."
+                        429 -> "OpenRouter rate limit reached. Wait before retrying."
+                        else -> "Check the live output for details."
+                    }
+                    throw IllegalStateException("OpenRouter HTTP " + status + ": " + message.take(180) + " " + hint)
                 }
 
                 val response = JSONObject(responseText)
                 val choices = response.optJSONArray("choices")
-                    ?: throw IllegalStateException("Groq response did not contain choices.")
-                if (choices.length() == 0) throw IllegalStateException("Groq returned no choices.")
+                    ?: throw IllegalStateException("OpenRouter response did not contain choices.")
+                if (choices.length() == 0) throw IllegalStateException("OpenRouter returned no choices.")
                 val message = choices.getJSONObject(0).optJSONObject("message")
-                    ?: throw IllegalStateException("Groq response did not contain a message.")
+                    ?: throw IllegalStateException("OpenRouter response did not contain a message.")
                 val raw = message.optString("content").trim()
-                if (raw.isBlank()) throw IllegalStateException("Groq returned an empty message.")
+                if (raw.isBlank()) throw IllegalStateException("OpenRouter returned an empty response.")
 
                 val start = raw.indexOf('{')
                 val end = raw.lastIndexOf('}')
                 if (start < 0 || end <= start) {
-                    throw IllegalStateException("AI response was not valid JSON: ${raw.take(160)}")
+                    throw IllegalStateException("AI did not return a valid action object: " + raw.take(140))
                 }
                 val json = JSONObject(raw.substring(start, end + 1))
                 val action = json.optString("action", "wait").lowercase()
                 val confidence = json.optDouble("confidence", 0.0).coerceIn(0.0, 1.0)
                 if (action !in setOf("tap", "swipe", "wait", "stop")) {
-                    throw IllegalStateException("AI returned an unknown action: $action")
+                    throw IllegalStateException("AI returned an unknown action: " + action)
                 }
                 val decision = Decision(
                     action = action,
@@ -133,11 +183,16 @@ If uncertain, return action wait and low confidence.
                     endY = json.optDouble("end_y", 0.0).toFloat().coerceIn(0f, 1000f),
                     durationMs = json.optLong("duration_ms", 400L).coerceIn(200L, 1000L),
                     confidence = confidence,
-                    reason = json.optString("reason", action).take(200)
+                    reason = json.optString("reason", action).take(220)
                 )
-                callback(AgentResult(decision = if (confidence >= 0.72) decision else decision.copy(action = "wait", reason = "Low confidence (${"%.2f".format(confidence)}). Waiting.")))
+                val accepted = if (confidence >= 0.68) decision else decision.copy(
+                    action = "wait",
+                    reason = "Low confidence. Waiting for a clearer screen."
+                )
+                rememberAction(accepted.action + ": " + accepted.reason)
+                callback(AgentResult(decision = accepted))
             } catch (e: Exception) {
-                callback(AgentResult(error = "${e.javaClass.simpleName}: ${e.message ?: "Request failed"}".take(300)))
+                callback(AgentResult(error = e.javaClass.simpleName + ": " + (e.message ?: "Request failed").take(420)))
             } finally {
                 connection?.disconnect()
                 if (scaled != null && scaled !== source) scaled?.recycle()
