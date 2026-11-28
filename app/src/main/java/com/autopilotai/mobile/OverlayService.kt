@@ -76,7 +76,7 @@ class OverlayService : Service() {
                         if (kotlin.math.abs(dx) > 5 || kotlin.math.abs(dy) > 5) moved = true
                         params.x = (startX - dx).coerceAtLeast(0)
                         params.y = (startY + dy).coerceAtLeast(0)
-                        windowManager?.updateViewLayout(panel, params)
+                        panel?.let { windowManager?.updateViewLayout(it, params) }
                         return true
                     }
                     MotionEvent.ACTION_UP -> {
