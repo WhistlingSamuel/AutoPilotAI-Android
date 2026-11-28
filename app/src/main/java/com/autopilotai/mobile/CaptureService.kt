@@ -1,204 +1,275 @@
 package com.autopilotai.mobile
 
-import android.app.*
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
-import android.os.*
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicBoolean
 
 class CaptureService : Service() {
+    companion object {
+        const val EXTRA_RESULT_CODE = "capture_result_code"
+        const val EXTRA_PROJECTION_DATA = "capture_projection_data"
+        const val EXTRA_TASK = "capture_task"
+        private const val NOTIFICATION_ID = 7302
+        private const val CHANNEL_ID = "autopilot_screen_capture"
+        private const val MIN_REQUEST_INTERVAL_MS = 2400L
+    }
+
     private var projection: MediaProjection? = null
     private var reader: ImageReader? = null
-    private var display: VirtualDisplay? = null
-    private val handler = Handler(Looper.getMainLooper())
-    private val busy = AtomicBoolean(false)
-    @Volatile private var apiKey = ""
-    private var lastFrameError = false
+    private var virtualDisplay: VirtualDisplay? = null
+    private val main = Handler(Looper.getMainLooper())
+    private val requestBusy = AtomicBoolean(false)
+    @Volatile private var apiKey: String = ""
+    private var lastRequestAt = 0L
+    private var noFrameReported = false
+    private var tearingDown = false
 
-    override fun onBind(intent: Intent?) = null
+    override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (projection != null) return START_NOT_STICKY
+        if (projection != null) {
+            intent?.getStringExtra(EXTRA_TASK)?.let { SessionConfig.task = it }
+            SessionBus.post("Capture service is already active.")
+            return START_NOT_STICKY
+        }
+
         try {
-            createNotification()
-            SessionBus.post("Capture service started. Checking permissions...")
-            SessionConfig.task = intent?.getStringExtra("task")?.trim().orEmpty()
+            startCaptureNotification()
+            SessionBus.post("Capture service started. Validating setup...")
+            SessionConfig.task = intent?.getStringExtra(EXTRA_TASK)?.trim().orEmpty()
             apiKey = SecretStore.read(this)
 
-            val resultCode = intent?.getIntExtra("resultCode", Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
-            val data = if (Build.VERSION.SDK_INT >= 33)
-                intent?.getParcelableExtra("projectionData", Intent::class.java)
-            else @Suppress("DEPRECATION") (intent?.getParcelableExtra("projectionData") as? Intent)
-
-            if (resultCode != Activity.RESULT_OK || data == null) {
-                fail("Screen-capture permission data is missing. Press START and approve the Android prompt.")
-                return START_NOT_STICKY
-            }
-            if (apiKey.isBlank()) {
-                fail("No saved Groq API key. Return to the app and save it.")
-                return START_NOT_STICKY
-            }
-            if (SessionConfig.task.isBlank()) {
-                fail("Task is empty. Enter a task in the floating panel.")
-                return START_NOT_STICKY
-            }
+            if (apiKey.isBlank()) return fail("No saved Groq API key. Return to the app and save it.")
+            if (SessionConfig.task.isBlank()) return fail("Task is empty. Type a task before starting.")
             if (!GameAccessibilityService.isConnected()) {
-                fail("Accessibility is enabled in Settings but Android has not connected it yet. Toggle AutoPilot Accessibility off/on, reopen the app, then retry.")
-                return START_NOT_STICKY
+                return fail("Accessibility is not connected. Re-enable AutoPilot AI in Android Accessibility settings.")
             }
 
-            val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            projection = mgr.getMediaProjection(resultCode, data)
-            if (projection == null) {
-                fail("Android did not create a screen-capture session.")
-                return START_NOT_STICKY
+            val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+                ?: Activity.RESULT_CANCELED
+            val data: Intent? = if (Build.VERSION.SDK_INT >= 33) {
+                intent?.getParcelableExtra(EXTRA_PROJECTION_DATA, Intent::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent?.getParcelableExtra(EXTRA_PROJECTION_DATA) as? Intent
             }
+            if (resultCode != Activity.RESULT_OK || data == null) {
+                return fail("Screen-capture approval data is missing. Press START and approve Android's prompt.")
+            }
+
+            val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            projection = manager.getMediaProjection(resultCode, data)
+                ?: return fail("Android did not create a MediaProjection session.")
+
             projection?.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() {
-                    SessionBus.post("Android ended screen capture.")
+                    SessionBus.post("Android stopped screen capture.")
                     stopSelf()
                 }
-            }, handler)
+            }, main)
 
             val metrics = resources.displayMetrics
-            reader = ImageReader.newInstance(
-                metrics.widthPixels.coerceAtLeast(1),
-                metrics.heightPixels.coerceAtLeast(1),
-                android.graphics.PixelFormat.RGBA_8888, 3
+            val width = metrics.widthPixels.coerceAtLeast(1)
+            val height = metrics.heightPixels.coerceAtLeast(1)
+            reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+            reader?.setOnImageAvailableListener({ source -> onFrameAvailable(source) }, main)
+
+            virtualDisplay = projection?.createVirtualDisplay(
+                "AutoPilotAI-Screen",
+                width,
+                height,
+                metrics.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader?.surface,
+                null,
+                main
             )
-            display = projection?.createVirtualDisplay(
-                "AutoPilotCapture", metrics.widthPixels, metrics.heightPixels,
-                metrics.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                reader?.surface, null, handler
-            )
-            if (display == null) {
-                fail("Android could not create the virtual display.")
-                return START_NOT_STICKY
+            if (virtualDisplay == null) return fail("Android failed to create the virtual display.")
+
+            if (!GameAccessibilityService.startAutomation()) {
+                return fail("Accessibility disconnected while starting. Reconnect it and try again.")
             }
-            if (!GameAccessibilityService.beginSession()) {
-                fail("Accessibility disconnected during startup. Reopen Accessibility settings and retry.")
-                return START_NOT_STICKY
-            }
-            SessionBus.post("Screen capture active. Waiting for first frame...")
-            handler.postDelayed(captureLoop, 900)
+            noFrameReported = false
+            SessionBus.post("Screen capture is active (${width}x$height). Waiting for a frame...")
             return START_NOT_STICKY
         } catch (e: Exception) {
-            fail("Startup error: ${e.javaClass.simpleName}: ${e.message ?: "no details"}")
-            return START_NOT_STICKY
+            return fail("Startup exception: ${e.javaClass.simpleName}: ${e.message ?: "no details"}")
         }
     }
 
-    private fun fail(message: String) {
-        SessionBus.post(message)
-        stopSelf()
-    }
-
-    private val captureLoop = object : Runnable {
-        override fun run() {
-            val activeProjection = projection ?: return
-            try {
-                if (!GameAccessibilityService.isAutomationRunning()) {
-                    handler.postDelayed(this, 800)
-                    return
+    private fun onFrameAvailable(source: ImageReader) {
+        val image: Image = try {
+            source.acquireLatestImage() ?: run {
+                if (!noFrameReported) {
+                    noFrameReported = true
+                    SessionBus.post("Waiting for the first screen frame...")
                 }
-                val image = reader?.acquireLatestImage()
-                if (image == null) {
-                    if (!lastFrameError) SessionBus.post("Waiting for screen frame...")
-                    lastFrameError = true
-                } else if (busy.compareAndSet(false, true)) {
-                    lastFrameError = false
-                    val frame = try {
-                        val plane = image.planes[0]
-                        val paddedWidth = image.width + (plane.rowStride - plane.pixelStride * image.width) / plane.pixelStride
-                        val padded = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
-                        padded.copyPixelsFromBuffer(plane.buffer)
-                        Bitmap.createBitmap(padded, 0, 0, image.width, image.height).also { padded.recycle() }
-                    } finally {
-                        image.close()
-                    }
-                    SessionBus.post("Screenshot captured. Sending to Groq vision...")
-                    GroqVisionAgent.inspect(apiKey, SessionConfig.task, frame) { decision ->
-                        handler.post {
-                            try {
-                                if (projection == null || decision == null) {
-                                    SessionBus.post("No AI decision returned.")
-                                } else {
-                                    SessionBus.post("AI: ${decision.reason.ifBlank { decision.action }}")
-                                    when (decision.action) {
-                                        "tap" -> {
-                                            val ok = GameAccessibilityService.tap(
-                                                decision.x / 1000f * resources.displayMetrics.widthPixels,
-                                                decision.y / 1000f * resources.displayMetrics.heightPixels
-                                            )
-                                            SessionBus.post(if (ok) "Action sent: TAP." else "Tap was not dispatched; check Accessibility.")
-                                        }
-                                        "swipe" -> {
-                                            val ok = GameAccessibilityService.swipe(
-                                                decision.x / 1000f * resources.displayMetrics.widthPixels,
-                                                decision.y / 1000f * resources.displayMetrics.heightPixels,
-                                                decision.endX / 1000f * resources.displayMetrics.widthPixels,
-                                                decision.endY / 1000f * resources.displayMetrics.heightPixels,
-                                                decision.durationMs
-                                            )
-                                            SessionBus.post(if (ok) "Action sent: SWIPE." else "Swipe was not dispatched; check Accessibility.")
-                                        }
-                                        "wait" -> SessionBus.post("Waiting for a clearer screen or next frame.")
-                                        "stop" -> {
-                                            SessionBus.post("AI requested STOP because the screen may need your attention.")
-                                            GameAccessibilityService.stopAutomation()
-                                            stopService(Intent(this@CaptureService, OverlayService::class.java))
-                                            stopSelf()
-                                        }
-                                    }
-                                }
-                            } finally {
-                                busy.set(false)
-                            }
-                        }
-                    }
-                } else {
-                    image.close()
-                }
-            } catch (e: Exception) {
-                busy.set(false)
-                SessionBus.post("Capture error: ${e.javaClass.simpleName}: ${e.message ?: "no details"}")
+                return
             }
-            if (projection === activeProjection) handler.postDelayed(this, 1700)
+        } catch (e: Exception) {
+            SessionBus.post("ImageReader error: ${e.message}")
+            return
+        }
+
+        if (!GameAccessibilityService.isRunning() || GameAccessibilityService.isPaused()) {
+            image.close()
+            return
+        }
+        if (!requestBusy.compareAndSet(false, true)) {
+            image.close()
+            return
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastRequestAt < MIN_REQUEST_INTERVAL_MS) {
+            requestBusy.set(false)
+            image.close()
+            return
+        }
+        lastRequestAt = now
+
+        val bitmap = try {
+            imageToBitmap(image)
+        } catch (e: Exception) {
+            requestBusy.set(false)
+            SessionBus.post("Screenshot conversion failed: ${e.javaClass.simpleName}: ${e.message}")
+            null
+        } finally {
+            image.close()
+        }
+        if (bitmap == null) return
+
+        noFrameReported = false
+        val taskSnapshot = SessionConfig.task
+        SessionBus.post("Screenshot captured. Sending image to Groq...")
+        GroqVisionAgent.inspect(apiKey, taskSnapshot, bitmap) { result ->
+            main.post {
+                requestBusy.set(false)
+                if (projection == null || !GameAccessibilityService.isRunning() || GameAccessibilityService.isPaused()) {
+                    return@post
+                }
+                handleAgentResult(result)
+            }
         }
     }
 
-    private fun createNotification() {
-        val channel = "autopilot_capture"
-        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= 26) {
-            nm.createNotificationChannel(NotificationChannel(channel, "AutoPilot screen capture", NotificationManager.IMPORTANCE_LOW))
+    private fun imageToBitmap(image: Image): Bitmap {
+        val plane = image.planes[0]
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+        val paddedWidth = image.width + (rowStride - pixelStride * image.width) / pixelStride
+        val padded = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
+        val buffer = plane.buffer
+        buffer.rewind()
+        padded.copyPixelsFromBuffer(buffer)
+        val cropped = Bitmap.createBitmap(padded, 0, 0, image.width, image.height)
+        if (cropped !== padded) padded.recycle()
+        return cropped
+    }
+
+    private fun handleAgentResult(result: GroqVisionAgent.AgentResult) {
+        if (result.error != null) {
+            SessionBus.post("AI REQUEST ERROR: ${result.error}")
+            return
         }
-        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, channel)
-            else @Suppress("DEPRECATION") Notification.Builder(this)
-        val built = builder.setContentTitle("AutoPilot AI active")
-            .setContentText("Screen capture is active. Stop from the floating panel.")
-            .setSmallIcon(android.R.drawable.ic_media_play).build()
+        val decision = result.decision
+        if (decision == null) {
+            SessionBus.post("AI returned no decision. Waiting for the next frame.")
+            return
+        }
+        SessionBus.post("AI decision: ${decision.action.uppercase()} | confidence ${"%.2f".format(decision.confidence)} | ${decision.reason}")
+
+        val metrics = resources.displayMetrics
+        fun px(value: Float, extent: Int) = value / 1000f * extent.toFloat()
+
+        when (decision.action) {
+            "tap" -> {
+                val sent = GameAccessibilityService.tap(px(decision.x, metrics.widthPixels), px(decision.y, metrics.heightPixels))
+                SessionBus.post(if (sent) "TAP dispatched to Android." else "TAP failed: Accessibility is not ready.")
+            }
+            "swipe" -> {
+                val sent = GameAccessibilityService.swipe(
+                    px(decision.x, metrics.widthPixels),
+                    px(decision.y, metrics.heightPixels),
+                    px(decision.endX, metrics.widthPixels),
+                    px(decision.endY, metrics.heightPixels),
+                    decision.durationMs
+                )
+                SessionBus.post(if (sent) "SWIPE dispatched to Android." else "SWIPE failed: Accessibility is not ready.")
+            }
+            "wait" -> SessionBus.post("AI is waiting. It will inspect the next frame.")
+            "stop" -> {
+                SessionBus.post("AI requested STOP: ${decision.reason}")
+                GameAccessibilityService.stopAutomation()
+                stopSelf()
+            }
+        }
+    }
+
+    private fun fail(message: String): Int {
+        SessionBus.post("START ERROR: $message")
+        stopSelf()
+        return START_NOT_STICKY
+    }
+
+    private fun startCaptureNotification() {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "AutoPilot screen capture", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL_ID)
+        else @Suppress("DEPRECATION") Notification.Builder(this)
+        val notification = builder
+            .setContentTitle("AutoPilot AI screen session")
+            .setContentText("Screen capture is active. Stop it from the floating panel.")
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setOngoing(true)
+            .build()
+
         if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(73, built, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-        } else startForeground(73, built)
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
     }
 
     override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
+        tearingDown = true
         GameAccessibilityService.stopAutomation()
-        GroqVisionAgent.stop()
-        display?.release()
+        requestBusy.set(false)
+        reader?.setOnImageAvailableListener(null, null)
+        virtualDisplay?.release()
         reader?.close()
-        projection?.stop()
-        display = null; reader = null; projection = null
+        projection?.let { runCatching { it.stop() } }
+        virtualDisplay = null
+        reader = null
+        projection = null
         apiKey = ""
         SessionBus.post("Capture service stopped.")
+        if (Build.VERSION.SDK_INT >= 24) {
+            val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            manager.cancel(NOTIFICATION_ID)
+        }
         super.onDestroy()
     }
 }
