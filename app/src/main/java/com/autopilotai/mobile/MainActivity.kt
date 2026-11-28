@@ -59,9 +59,9 @@ class MainActivity : Activity() {
 
         addLabel("AUTOPILOT AI", 25f, Color.WHITE)
         addLabel("UNIVERSAL SCREEN ASSISTANT")
-        addLabel("OPENROUTER API KEY")
+        addLabel("GROQ API KEY")
         apiKeyInput = EditText(this).apply {
-            hint = "sk-or-v1-..."
+            hint = "gsk_..."
             setTextColor(Color.WHITE)
             setHintTextColor(Color.GRAY)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -70,14 +70,14 @@ class MainActivity : Activity() {
 
         addButton("SAVE ENCRYPTED KEY") {
             val value = apiKeyInput.text.toString().trim()
-            if (!value.startsWith("sk-or-v1-") || value.length < 30) {
-                setStatus("Enter a valid-looking OpenRouter key (sk-or-v1-...).")
+            if (!value.startsWith("gsk_") || value.length < 20) {
+                setStatus("Enter your Groq API key (starts with gsk_).")
             } else {
                 try {
                     SecretStore.save(this, value)
                     apiKeyInput.setText("")
-                    setStatus("OpenRouter key encrypted and saved on this device.")
-                    SessionBus.post("OpenRouter API key saved.")
+                    setStatus("Groq key encrypted and saved on this device.")
+                    SessionBus.post("Groq API key saved.")
                 } catch (e: Exception) {
                     setStatus("Key save failed: ${e.javaClass.simpleName}: ${e.message}")
                 }
@@ -105,7 +105,7 @@ class MainActivity : Activity() {
 
         addButton("OPEN FLOATING TASK GUI") {
             if (ensureOverlayPermission()) {
-                SessionConfig.task = taskInput.text.toString().trim()
+                SessionConfig.setTask(taskInput.text.toString().trim())
                 startOverlay(SessionConfig.task)
             }
         }
@@ -131,7 +131,7 @@ class MainActivity : Activity() {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 return@addButton
             }
-            SessionConfig.task = task
+            SessionConfig.setTask(task)
             startOverlay(task)
             setStatus("Waiting for Android screen-recording approval...")
             SessionBus.post("Requesting Android screen-capture permission.")
@@ -175,7 +175,7 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.rgb(17, 17, 17))
         }
         root.addView(logScroll, LinearLayout.LayoutParams(-1, dp(190)))
-        addLabel("Screenshots are sent to OpenRouter for analysis. Only use this on apps where automation is permitted. Stop on private messages, login screens, payments, or unexpected prompts.")
+        addLabel("Screenshots are sent to Groq for analysis. Only use this on apps where automation is permitted. Stop on private messages, login screens, payments, or unexpected prompts.")
 
         setContentView(ScrollView(this).apply { addView(root) })
         SessionBus.addListener(logListener)
