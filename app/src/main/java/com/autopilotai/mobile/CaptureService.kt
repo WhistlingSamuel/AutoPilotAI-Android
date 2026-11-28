@@ -31,6 +31,8 @@ class CaptureService : Service() {
         private const val NOTIFICATION_ID = 7302
         private const val CHANNEL_ID = "autopilot_screen_capture"
         private const val MIN_REQUEST_INTERVAL_MS = 20000L
+        @Volatile private var captureActive = false
+        fun isCaptureActive(): Boolean = captureActive
     }
 
     private var projection: MediaProjection? = null
@@ -108,6 +110,8 @@ class CaptureService : Service() {
                 main
             )
             if (virtualDisplay == null) return fail("Android failed to create the virtual display.")
+            captureActive = true
+            SessionBus.post("Capture pipeline attached to the display. Waiting for screenshot frames...")
 
             SessionConfig.onTaskChanged = {
                 lastRequestAt = 0L
@@ -270,6 +274,7 @@ class CaptureService : Service() {
 
     override fun onDestroy() {
         tearingDown = true
+        captureActive = false
         GameAccessibilityService.stopAutomation()
         requestBusy.set(false)
         reader?.setOnImageAvailableListener(null, null)
