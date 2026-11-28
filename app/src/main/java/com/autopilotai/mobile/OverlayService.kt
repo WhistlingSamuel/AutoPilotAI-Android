@@ -83,6 +83,13 @@ class OverlayService : Service() {
             setBackgroundColor(Color.rgb(48, 48, 48))
         }
         taskEditor = editor
+        editor.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_DOWN) setOverlayFocusable(true)
+            false
+        }
+        editor.onFocusChangeListener = View.OnFocusChangeListener { _, hasFocus ->
+            if (!hasFocus) setOverlayFocusable(false)
+        }
         container.addView(editor, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
 
         val apply = makeButton("APPLY TASK") {
@@ -95,6 +102,7 @@ class OverlayService : Service() {
                 val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
                 imm.hideSoftInputFromWindow(taskEditor?.windowToken, 0)
                 taskEditor?.clearFocus()
+                setOverlayFocusable(false)
             }
         }
         container.addView(apply, LinearLayout.LayoutParams(-1, -2))
@@ -153,7 +161,9 @@ class OverlayService : Service() {
             dp(305),
             WindowManager.LayoutParams.WRAP_CONTENT,
             type,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.END
@@ -192,6 +202,14 @@ class OverlayService : Service() {
 
         root = container
         wm?.addView(container, params)
+    }
+
+    private fun setOverlayFocusable(focusable: Boolean) {
+        val params = layoutParams ?: return
+        val baseFlags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        params.flags = baseFlags or if (focusable) 0 else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        runCatching { root?.let { wm?.updateViewLayout(it, params) } }
     }
 
     private fun makeButton(label: String, action: () -> Unit): Button =
