@@ -129,7 +129,7 @@ Keep the reason concise. Do not output markdown or code fences.
                 val payload = JSONObject()
                     .put("model", MODEL)
                     .put("temperature", 0.15)
-                    .put("max_tokens", 700)
+                    .put("max_tokens", 350)
                     .put("response_format", JSONObject()
                         .put("type", "json_schema")
                         .put("json_schema", JSONObject()
