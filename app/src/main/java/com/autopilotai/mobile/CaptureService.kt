@@ -30,7 +30,7 @@ class CaptureService : Service() {
         const val EXTRA_TASK = "capture_task"
         private const val NOTIFICATION_ID = 7302
         private const val CHANNEL_ID = "autopilot_screen_capture"
-        private const val MIN_REQUEST_INTERVAL_MS = 2400L
+        private const val MIN_REQUEST_INTERVAL_MS = 20000L
     }
 
     private var projection: MediaProjection? = null
@@ -41,7 +41,7 @@ class CaptureService : Service() {
     private var captureHandler: Handler? = null
     private val requestBusy = AtomicBoolean(false)
     @Volatile private var apiKey: String = ""
-    private var lastRequestAt = 0L
+    @Volatile private var lastRequestAt = 0L
     private var noFrameReported = false
     private var tearingDown = false
 
@@ -119,7 +119,7 @@ class CaptureService : Service() {
             }
             noFrameReported = false
             SessionBus.post("Screen capture is active (${width}x$height). Open the app you described.")
-            SessionBus.post("AI loop ready. It will inspect, act, and check the next screen until STOP.")
+            SessionBus.post("Groq Qwen vision loop ready. Free-tier quotas apply; scans are spaced to reduce rate-limit errors.")
             return START_NOT_STICKY
         } catch (e: Exception) {
             return fail("Startup exception: ${e.javaClass.simpleName}: ${e.message ?: "no details"}")
