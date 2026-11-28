@@ -98,7 +98,7 @@ class OverlayService : Service() {
                 SessionBus.post("Task not changed: enter an instruction first.")
             } else {
                 val revision = SessionConfig.setTask(task)
-                SessionBus.post("TASK UPDATED NOW (v$revision). Any old AI decision is being cancelled; the next screenshot uses this task.")
+                SessionBus.post(if (CaptureService.isCaptureActive()) "TASK UPDATED (v$revision). The next Groq scan will use this task." else "TASK SAVED (v$revision), but automation is NOT running. Open the main app and press START to begin screen capture.")
                 val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
                 imm.hideSoftInputFromWindow(taskEditor?.windowToken, 0)
                 taskEditor?.clearFocus()
@@ -114,7 +114,7 @@ class OverlayService : Service() {
         }, LinearLayout.LayoutParams(0, -2, 1f))
         rowOne.addView(makeButton("RESUME") {
             if (GameAccessibilityService.resumeAutomation()) SessionBus.post("Resume requested.")
-            else SessionBus.post("Cannot resume: Accessibility is not connected. Start a new session from the app.")
+            else SessionBus.post(if (!CaptureService.isCaptureActive()) "Cannot resume: no screen-capture session is running. Open the main AutoPilot app and press START, then approve screen capture." else "Cannot resume: Accessibility is not connected. Re-enable it in Android Settings.")
         }, LinearLayout.LayoutParams(0, -2, 1f))
         container.addView(rowOne)
 
