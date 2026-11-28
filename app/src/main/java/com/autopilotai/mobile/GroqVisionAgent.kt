@@ -12,8 +12,8 @@ import java.util.concurrent.Executors
 import android.os.SystemClock
 
 object GroqVisionAgent {
-    private const val ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
-    private const val MODEL = "nvidia/nemotron-3.5-super-vl:free"
+    private const val ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
+    private const val MODEL = "qwen/qwen3.8-27b"
 
     data class Decision(
         val action: String,
@@ -28,6 +28,7 @@ object GroqVisionAgent {
     data class AgentResult(val decision: Decision? = null, val error: String? = null)
 
     private val executor = Executors.newSingleThreadExecutor()
+    @Volatile private var activeConnection: HttpURLConnection? = null
     private val recentActions = ArrayDeque<String>()
 
     @Synchronized
@@ -44,13 +45,21 @@ object GroqVisionAgent {
         synchronized(this) { recentActions.clear() }
     }
 
+    fun cancelCurrentRequest() {
+        val connection = activeConnection
+        if (connection != null) {
+            SessionBus.post("Cancelling the previous Groq scan because the task changed...")
+            runCatching { connection.disconnect() }
+        }
+    }
+
     fun inspect(apiKey: String, task: String, source: Bitmap, callback: (AgentResult) -> Unit) {
         executor.execute {
             var connection: HttpURLConnection? = null
             var scaled: Bitmap? = null
             val requestStartedAt = SystemClock.elapsedRealtime()
             try {
-                if (apiKey.isBlank()) throw IllegalStateException("No OpenRouter API key is saved.")
+                if (!apiKey.startsWith("gsk_")) throw IllegalStateException("Groq API key is missing or has the wrong format.")
                 if (task.isBlank()) throw IllegalStateException("Task text is empty.")
 
                 val targetWidth = minOf(source.width, 768)
@@ -135,14 +144,13 @@ Keep the reason concise. Do not output markdown or code fences.
                     setRequestProperty("Authorization", "Bearer $apiKey")
                     setRequestProperty("Content-Type", "application/json")
                     setRequestProperty("Accept", "application/json")
-                    setRequestProperty("HTTP-Referer", "https://github.com/WhistlingSamuel/AutoPilotAI-Android")
-                    setRequestProperty("X-Title", "AutoPilot AI")
                 }
-                SessionBus.post("AI request sent to $MODEL (${jpeg.size / 1024} KB screenshot).")
+                activeConnection = connection
+                SessionBus.post("Groq request sent to $MODEL (${jpeg.size / 1024} KB screenshot).")
                 connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
 
                 val status = connection.responseCode
-                SessionBus.post("AI server responded: HTTP $status after ${SystemClock.elapsedRealtime() - requestStartedAt} ms.")
+                SessionBus.post("Groq responded: HTTP $status after ${SystemClock.elapsedRealtime() - requestStartedAt} ms.")
                 val responseText = (if (status in 200..299) connection.inputStream else connection.errorStream)
                     ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
 
@@ -150,23 +158,23 @@ Keep the reason concise. Do not output markdown or code fences.
                     val errorObject = try { JSONObject(responseText).optJSONObject("error") } catch (_: Exception) { null }
                     val message = errorObject?.optString("message").orEmpty().ifBlank { responseText }
                     val hint = when (status) {
-                        401, 403 -> "Check that this is your OpenRouter key and that it is active."
-                        402 -> "The selected provider is unavailable for this account."
-                        404 -> "The selected model is unavailable. Check the model ID."
-                        429 -> "OpenRouter rate limit reached. Wait before retrying."
+                        401, 403 -> "Check that this is your Groq key and that it is active."
+                        402 -> "Groq rejected this request for account or billing reasons."
+                        404 -> "Groq model is unavailable. Check the model ID."
+                        429 -> "Groq free-tier rate limit reached. Wait for the quota to reset."
                         else -> "Check the live output for details."
                     }
-                    throw IllegalStateException("OpenRouter HTTP " + status + ": " + message.take(180) + " " + hint)
+                    throw IllegalStateException("Groq HTTP " + status + ": " + message.take(180) + " " + hint)
                 }
 
                 val response = JSONObject(responseText)
                 val choices = response.optJSONArray("choices")
-                    ?: throw IllegalStateException("OpenRouter response did not contain choices.")
-                if (choices.length() == 0) throw IllegalStateException("OpenRouter returned no choices.")
+                    ?: throw IllegalStateException("Groq response did not contain choices.")
+                if (choices.length() == 0) throw IllegalStateException("Groq returned no choices.")
                 val message = choices.getJSONObject(0).optJSONObject("message")
-                    ?: throw IllegalStateException("OpenRouter response did not contain a message.")
+                    ?: throw IllegalStateException("Groq response did not contain a message.")
                 val raw = message.optString("content").trim()
-                if (raw.isBlank()) throw IllegalStateException("OpenRouter returned an empty response.")
+                if (raw.isBlank()) throw IllegalStateException("Groq returned an empty response.")
 
                 val start = raw.indexOf('{')
                 val end = raw.lastIndexOf('}')
@@ -194,12 +202,13 @@ Keep the reason concise. Do not output markdown or code fences.
                     reason = "Low confidence. Waiting for a clearer screen."
                 )
                 rememberAction(accepted.action + ": " + accepted.reason)
-                SessionBus.post("AI parsed ${accepted.action.uppercase()} decision in ${SystemClock.elapsedRealtime() - requestStartedAt} ms.")
+                SessionBus.post("Groq parsed ${accepted.action.uppercase()} decision in ${SystemClock.elapsedRealtime() - requestStartedAt} ms.")
                 callback(AgentResult(decision = accepted))
             } catch (e: Exception) {
-                SessionBus.post("AI pipeline failed after ${SystemClock.elapsedRealtime() - requestStartedAt} ms: ${e.javaClass.simpleName}: ${(e.message ?: "Request failed").take(220)}")
+                SessionBus.post("Groq pipeline failed after ${SystemClock.elapsedRealtime() - requestStartedAt} ms: ${e.javaClass.simpleName}: ${(e.message ?: "Request failed").take(220)}")
                 callback(AgentResult(error = e.javaClass.simpleName + ": " + (e.message ?: "Request failed").take(420)))
             } finally {
+                if (activeConnection === connection) activeConnection = null
                 connection?.disconnect()
                 if (scaled != null && scaled !== source) scaled?.recycle()
                 source.recycle()
