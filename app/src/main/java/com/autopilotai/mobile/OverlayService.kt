@@ -1,218 +1,222 @@
 package com.autopilotai.mobile
 
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
-import android.content.Context
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
-object SessionBus {
-    @Volatile var listener: ((String) -> Unit)? = null
-    private val main = Handler(Looper.getMainLooper())
-    fun post(message: String) {
-        main.post { listener?.invoke(message) }
-    }
-}
-
-object SessionConfig {
-    @Volatile var task: String = ""
-}
-
 class OverlayService : Service() {
-    private var windowManager: WindowManager? = null
-    private var panel: LinearLayout? = null
-    private var taskInput: EditText? = null
+    private var wm: WindowManager? = null
+    private var root: LinearLayout? = null
+    private var taskEditor: EditText? = null
     private var output: TextView? = null
-    private var scroll: ScrollView? = null
-    private var paused = false
-    private var params: WindowManager.LayoutParams? = null
+    private var outputScroll: ScrollView? = null
+    private var layoutParams: WindowManager.LayoutParams? = null
+
+    private val listener: (String) -> Unit = { appendLine(it) }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (panel != null) {
-            intent?.getStringExtra("task")?.let { taskInput?.setText(it); SessionConfig.task = it }
+        intent?.getStringExtra("task")?.let { SessionConfig.task = it }
+        if (root != null) {
+            taskEditor?.setText(SessionConfig.task)
             return START_NOT_STICKY
         }
-        intent?.getStringExtra("task")?.let { SessionConfig.task = it }
-        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        buildPanel()
-        SessionBus.listener = { appendOutput(it) }
-        appendOutput("Floating controls ready.")
+        if (Build.VERSION.SDK_INT >= 23 && !android.provider.Settings.canDrawOverlays(this)) {
+            SessionBus.post("Overlay permission is missing. Enable Display over other apps.")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        try {
+            buildPanel()
+            SessionBus.addListener(listener)
+            SessionBus.snapshot().takeLast(35).forEach { appendLine(it) }
+            SessionBus.post("Floating control panel ready.")
+        } catch (e: Exception) {
+            SessionBus.post("Could not create floating panel: ${e.javaClass.simpleName}: ${e.message}")
+            stopSelf()
+        }
         return START_NOT_STICKY
     }
 
     private fun buildPanel() {
-        val root = LinearLayout(this).apply {
+        val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(6), dp(8), dp(8))
-            setBackgroundColor(Color.rgb(30, 30, 30))
+            setPadding(dp(8), dp(7), dp(8), dp(8))
+            setBackgroundColor(Color.rgb(31, 31, 31))
         }
 
         val header = TextView(this).apply {
-            text = "AUTOPILOT AI   •   DRAG HERE"
+            text = "AUTOPILOT AI   |   DRAG TO MOVE"
             textSize = 13f
             setTextColor(Color.WHITE)
-            setPadding(dp(8), dp(10), dp(8), dp(10))
-            setBackgroundColor(Color.rgb(65, 65, 65))
+            setPadding(dp(8), dp(11), dp(8), dp(11))
+            setBackgroundColor(Color.rgb(68, 68, 68))
         }
-        root.addView(header, LinearLayout.LayoutParams(-1, -2))
+        container.addView(header, LinearLayout.LayoutParams(-1, -2))
 
-        taskInput = EditText(this).apply {
+        val editor = EditText(this).apply {
+            hint = "Type what you want the assistant to do..."
+            setText(SessionConfig.task)
             setTextColor(Color.WHITE)
             setHintTextColor(Color.LTGRAY)
-            hint = "Describe what you want it to do..."
-            textSize = 14f
+            textSize = 13f
             minLines = 2
             maxLines = 4
             gravity = Gravity.TOP
-            setPadding(dp(8), dp(5), dp(8), dp(5))
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             setBackgroundColor(Color.rgb(48, 48, 48))
-            setText(SessionConfig.task)
         }
-        root.addView(taskInput, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        taskEditor = editor
+        container.addView(editor, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
 
-        val apply = Button(this).apply {
-            text = "APPLY TASK"
-            setOnClickListener {
-                val value = taskInput?.text?.toString()?.trim().orEmpty()
-                if (value.isBlank()) appendOutput("Enter a task before applying.")
-                else {
-                    SessionConfig.task = value
-                    appendOutput("Task updated: $value")
-                    (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
-                        .hideSoftInputFromWindow(taskInput?.windowToken, 0)
-                    taskInput?.clearFocus()
-                }
+        val apply = makeButton("APPLY TASK") {
+            val task = taskEditor?.text?.toString()?.trim().orEmpty()
+            if (task.isBlank()) {
+                SessionBus.post("Task not changed: enter an instruction first.")
+            } else {
+                SessionConfig.task = task
+                SessionBus.post("Task updated. It will be used on the next AI request.")
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.hideSoftInputFromWindow(taskEditor?.windowToken, 0)
+                taskEditor?.clearFocus()
             }
         }
-        root.addView(apply, LinearLayout.LayoutParams(-1, -2))
+        container.addView(apply, LinearLayout.LayoutParams(-1, -2))
 
-        val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val pause = Button(this).apply {
-            text = "PAUSE"
-            setOnClickListener {
-                paused = !paused
-                if (paused) {
-                    GameAccessibilityService.pauseAutomation()
-                    text = "RESUME"
-                    appendOutput("Paused.")
-                } else {
-                    if (GameAccessibilityService.resumeAutomation()) {
-                        text = "PAUSE"
-                        appendOutput("Resumed.")
-                    } else appendOutput("Cannot resume: Accessibility is disconnected.")
-                }
-            }
-        }
-        val stop = Button(this).apply {
-            text = "STOP"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.rgb(145, 35, 35))
-            setOnClickListener {
-                appendOutput("Stop requested.")
-                GameAccessibilityService.stopAutomation()
-                stopService(Intent(this@OverlayService, CaptureService::class.java))
-                stopSelf()
-            }
-        }
-        controls.addView(pause, LinearLayout.LayoutParams(0, -2, 1f))
-        controls.addView(stop, LinearLayout.LayoutParams(0, -2, 1f))
-        root.addView(controls)
+        val rowOne = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        rowOne.addView(makeButton("PAUSE") {
+            if (GameAccessibilityService.isRunning()) GameAccessibilityService.pauseAutomation()
+            else SessionBus.post("Nothing is running to pause.")
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        rowOne.addView(makeButton("RESUME") {
+            if (GameAccessibilityService.resumeAutomation()) SessionBus.post("Resume requested.")
+            else SessionBus.post("Cannot resume: Accessibility is not connected. Start a new session from the app.")
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        container.addView(rowOne)
 
-        val outputLabel = TextView(this).apply {
+        val rowTwo = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        rowTwo.addView(makeButton("STOP SESSION") {
+            GameAccessibilityService.stopAutomation()
+            stopService(Intent(this@OverlayService, CaptureService::class.java))
+            SessionBus.post("Stop requested from floating panel.")
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        rowTwo.addView(makeButton("OPEN APP") {
+            val launch = packageManager.getLaunchIntentForPackage(packageName)
+            launch?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            if (launch != null) startActivity(launch)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        container.addView(rowTwo)
+
+        val label = TextView(this).apply {
             text = "LIVE OUTPUT"
             textSize = 11f
-            setTextColor(Color.rgb(150, 210, 160))
-            setPadding(dp(4), dp(7), dp(4), dp(3))
+            setTextColor(Color.rgb(150, 215, 160))
+            setPadding(dp(4), dp(8), dp(4), dp(4))
         }
-        root.addView(outputLabel)
+        container.addView(label)
 
         output = TextView(this).apply {
-            text = "Waiting for session..."
-            textSize = 12f
+            text = "Waiting for events..."
+            textSize = 11f
             setTextColor(Color.LTGRAY)
             setPadding(dp(6), dp(5), dp(6), dp(5))
         }
-        scroll = ScrollView(this).apply {
+        outputScroll = ScrollView(this).apply {
             addView(output)
-            setBackgroundColor(Color.rgb(20, 20, 20))
+            setBackgroundColor(Color.rgb(16, 16, 16))
         }
-        root.addView(scroll, LinearLayout.LayoutParams(-1, dp(112)))
+        container.addView(outputScroll, LinearLayout.LayoutParams(-1, dp(145)))
+
+        container.addView(makeButton("HIDE PANEL") { stopSelf() }, LinearLayout.LayoutParams(-1, -2))
 
         val type = if (Build.VERSION.SDK_INT >= 26)
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
 
-        params = WindowManager.LayoutParams(
-            dp(285), WindowManager.LayoutParams.WRAP_CONTENT, type,
+        val params = WindowManager.LayoutParams(
+            dp(305),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            type,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.END
             x = dp(8)
-            y = dp(110)
+            y = dp(100)
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
+        layoutParams = params
 
         header.setOnTouchListener(object : View.OnTouchListener {
-            private var startX = 0
-            private var startY = 0
-            private var touchX = 0f
-            private var touchY = 0f
-            override fun onTouch(v: View, event: MotionEvent): Boolean {
-                val p = params ?: return false
+            private var downX = 0f
+            private var downY = 0f
+            private var originX = 0
+            private var originY = 0
+            override fun onTouch(view: View, event: MotionEvent): Boolean {
+                val p = layoutParams ?: return false
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
-                        startX = p.x; startY = p.y
-                        touchX = event.rawX; touchY = event.rawY
+                        downX = event.rawX
+                        downY = event.rawY
+                        originX = p.x
+                        originY = p.y
                         return true
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        p.x = (startX - (event.rawX - touchX).toInt()).coerceAtLeast(0)
-                        p.y = (startY + (event.rawY - touchY).toInt()).coerceAtLeast(0)
-                        panel?.let { windowManager?.updateViewLayout(it, p) }
+                        p.x = (originX - (event.rawX - downX).toInt()).coerceAtLeast(0)
+                        p.y = (originY + (event.rawY - downY).toInt()).coerceAtLeast(0)
+                        root?.let { runCatching { wm?.updateViewLayout(it, p) } }
                         return true
                     }
-                    MotionEvent.ACTION_UP -> return true
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> return true
                 }
                 return false
             }
         })
 
-        panel = root
-        windowManager?.addView(root, params)
+        root = container
+        wm?.addView(container, params)
     }
 
-    private fun appendOutput(message: String) {
+    private fun makeButton(label: String, action: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            textSize = 11f
+            isAllCaps = false
+            setOnClickListener { action() }
+        }
+
+    private fun appendLine(line: String) {
         val view = output ?: return
-        val stamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
-        val old = view.text.toString()
-        val lines = (old + "\n[$stamp] $message").lines().takeLast(24)
+        val lines = (view.text.toString() + "\n" + line).lines().takeLast(50)
         view.text = lines.joinToString("\n")
-        scroll?.post { scroll?.fullScroll(View.FOCUS_DOWN) }
+        outputScroll?.post { outputScroll?.fullScroll(View.FOCUS_DOWN) }
     }
 
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
-        SessionBus.listener = null
-        panel?.let { try { windowManager?.removeView(it) } catch (_: Exception) {} }
-        panel = null
+        SessionBus.removeListener(listener)
+        root?.let { view -> runCatching { wm?.removeView(view) } }
+        root = null
+        wm = null
         super.onDestroy()
     }
 }
