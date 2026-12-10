@@ -96,7 +96,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             i.toString() + ": " + c.label + " [editable=" + c.editable + ", checkable=" + c.checkable + ", clickable=" + c.clickable + "]"
         }.joinToString("\n")
         val prompt = """
-            You are testing a synthetic form in an app the user explicitly armed.
+            You are testing a form in an app the user explicitly armed.
             Visible screen text:
             ${texts.takeLast(35).joinToString("\n")}
             Main question: $question
