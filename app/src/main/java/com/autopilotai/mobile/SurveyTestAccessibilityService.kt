@@ -189,7 +189,17 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         if (fingerprint(findQuestion(texts), controls) != oldStamp) {
             recycle(controls); SessionBus.post("Screen changed during reasoning. Action cancelled."); return
         }
-        val c = controls.getOrNull(target)
+        val indexed = controls.getOrNull(target)
+        val c = when (kind) {
+            "text" -> indexed?.takeIf { it.editable } ?: controls.firstOrNull { it.editable }
+            "choice" -> controls.firstOrNull {
+                it.checkable && answer.isNotBlank() && it.label.contains(answer, ignoreCase = true)
+            } ?: indexed?.takeIf { it.checkable || it.clickable }
+            "next" -> controls.firstOrNull {
+                it.clickable && (it.label.contains("next", true) || it.label.contains("continue", true))
+            } ?: indexed
+            else -> indexed
+        }
         val acted = when (kind) {
             "text" -> if (c?.editable == true && answer.isNotBlank()) {
                 c.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
