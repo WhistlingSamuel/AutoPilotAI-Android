@@ -8,10 +8,15 @@ import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import java.io.File
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 object SurveyBrain {
-    private val worker = Executors.newSingleThreadExecutor()
+    // No permanent idle worker thread: it exists only while model work is queued/running.
+    private val worker = ThreadPoolExecutor(
+        0, 1, 1L, TimeUnit.SECONDS, LinkedBlockingQueue()
+    ).apply { allowCoreThreadTimeOut(true) }
     @Volatile private var engine: Engine? = null
     @Volatile private var conversation: Conversation? = null
     @Volatile private var loadedPath: String? = null
@@ -70,6 +75,14 @@ object SurveyBrain {
             } catch (e: Exception) {
                 callback("Model setup failed: ${e.message ?: e.javaClass.simpleName}")
             }
+        }
+    }
+
+    // Close the conversation and native engine after any current inference finishes.
+    // The executor stays reusable, but its worker thread times out when idle.
+    fun unload() {
+        runCatching {
+            worker.execute { closeModel() }
         }
     }
 
