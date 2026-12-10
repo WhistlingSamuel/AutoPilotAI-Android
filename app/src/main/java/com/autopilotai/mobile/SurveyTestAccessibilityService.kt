@@ -76,8 +76,15 @@ class SurveyTestAccessibilityService : AccessibilityService() {
 
     private fun scanCurrentWindow() {
         if (!SurveyTestSettings.enabled(this) || busy) return
-        val root = rootInActiveWindow ?: return
-        if (root.packageName?.toString() != SurveyTestSettings.allowedPackage(this)) return
+        val root = rootInActiveWindow ?: run {
+            setPanelStatus("NO ACCESSIBILITY WINDOW")
+            SessionBus.post("No accessibility window found. Check the target app exposes its controls.")
+            return
+        }
+        if (root.packageName?.toString() != SurveyTestSettings.allowedPackage(this)) {
+            setPanelStatus("WAITING FOR LOCKED TEST APP")
+            return
+        }
         val texts = mutableListOf<String>()
         val controls = mutableListOf<Control>()
         collect(root, texts, controls, 0)
@@ -89,7 +96,17 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             setPanelStatus(summary.take(90))
             SessionBus.post(summary)
         }
-        if (question.isBlank() || controls.isEmpty()) { recycle(controls); return }
+        if (controls.isEmpty()) {
+            setPanelStatus("NO BUTTONS OR FIELDS EXPOSED")
+            SessionBus.post("The current screen exposes no accessible buttons or fields.")
+            recycle(controls)
+            return
+        }
+        if (question.isBlank()) {
+            setPanelStatus("BUTTONS FOUND — NO QUESTION TEXT")
+            recycle(controls)
+            return
+        }
         val stamp = fingerprint(question, controls)
         if (stamp == lastFingerprint) { recycle(controls); return }
         lastFingerprint = stamp
@@ -266,6 +283,10 @@ class SurveyTestAccessibilityService : AccessibilityService() {
                 lastFingerprint = ""; setPanelStatus("ARMED — OPEN TEST APP")
                 SessionBus.post("Armed. The next app you open is selected automatically.")
             }
+        })
+        box.addView(makeButton("SCAN NOW") {
+            if (SurveyTestSettings.enabled(this)) scanCurrentWindow()
+            else setPanelStatus("TAP ARM FIRST")
         })
         box.addView(makeButton("PAUSE") {
             SurveyTestSettings.setEnabled(this, false); SurveyTestSettings.clearTarget(this)
