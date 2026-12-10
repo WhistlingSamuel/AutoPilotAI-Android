@@ -12,7 +12,11 @@ object SurveyMemory {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(DATA, null)
         if (raw.isNullOrBlank()) return JSONObject()
-        return runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+        val profile = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+        // Remove the old prefilled demo persona from installs upgrading this build.
+        if (profile.optString("age") == "22") profile.remove("age")
+        profile.remove("persona")
+        return profile
     }
 
     @Synchronized
