@@ -159,7 +159,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     }
 
     private fun processScannedScreen(ocrText: String) {
-        if (!SurveyTestSettings.enabled(this) || busy) return
+        if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this) || busy) return
         val root = rootInActiveWindow ?: run {
             setPanelStatus("NO ACCESSIBILITY WINDOW")
             return
@@ -274,6 +274,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     }
 
     private fun applyDecision(d: JSONObject, oldStamp: String) {
+        if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this)) return
         val root = rootInActiveWindow ?: return
         if (root.packageName?.toString() != SurveyTestSettings.allowedPackage(this)) return
         captureScreenText(root.windowId) { currentOcr ->
