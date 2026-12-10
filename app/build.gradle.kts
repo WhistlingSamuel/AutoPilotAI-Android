@@ -10,8 +10,8 @@ android {
         applicationId = "com.autopilotai.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.9.0-survey"
+        versionCode = 10
+        versionName = "1.0.0-survey"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -21,5 +21,5 @@ android {
 }
 
 dependencies {
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.16.1")
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")
 }
