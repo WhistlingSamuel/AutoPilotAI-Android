@@ -105,35 +105,54 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             callback("")
             return
         }
-        runCatching {
-            takeScreenshotOfWindow(windowId, mainExecutor, object : TakeScreenshotCallback {
-                override fun onSuccess(screenshot: ScreenshotResult) {
-                    val buffer = screenshot.hardwareBuffer
-                    val bitmap = runCatching {
-                        Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
-                    }.getOrNull()
-                    if (bitmap == null) {
-                        buffer.close()
-                        callback("")
-                        return
-                    }
-                    textRecognizer.process(InputImage.fromBitmap(bitmap, 0))
-                        .addOnSuccessListener { result ->
-                            runCatching { bitmap.recycle() }
-                            runCatching { buffer.close() }
-                            callback(result.text)
-                        }
-                        .addOnFailureListener {
-                            runCatching { bitmap.recycle() }
-                            runCatching { buffer.close() }
-                            callback("")
-                        }
+        val screenshotCallback = object : TakeScreenshotCallback {
+            override fun onSuccess(screenshot: ScreenshotResult) {
+                val buffer = screenshot.hardwareBuffer
+                val hardwareBitmap = runCatching {
+                    Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                }.getOrNull()
+                if (hardwareBitmap == null) {
+                    runCatching { buffer.close() }
+                    callback("")
+                    return
                 }
 
-                override fun onFailure(errorCode: Int) {
+                // ML Kit works reliably with a software ARGB bitmap. Keep it in
+                // memory only; never write screenshots to shared storage.
+                val bitmap = runCatching {
+                    hardwareBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                }.getOrNull()
+                runCatching { hardwareBitmap.recycle() }
+                runCatching { buffer.close() }
+                if (bitmap == null) {
                     callback("")
+                    return
                 }
-            })
+
+                textRecognizer.process(InputImage.fromBitmap(bitmap, 0))
+                    .addOnSuccessListener { result ->
+                        runCatching { bitmap.recycle() }
+                        callback(result.text)
+                    }
+                    .addOnFailureListener {
+                        runCatching { bitmap.recycle() }
+                        callback("")
+                    }
+            }
+
+            override fun onFailure(errorCode: Int) {
+                callback("")
+            }
+        }
+
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 34) {
+                // API 34+: capture the app window without the floating overlay.
+                takeScreenshotOfWindow(windowId, mainExecutor, screenshotCallback)
+            } else {
+                // API 30-33: only display capture is available.
+                takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, screenshotCallback)
+            }
         }.onFailure { callback("") }
     }
 
@@ -252,6 +271,15 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     }
 
     private fun applyDecision(d: JSONObject, oldStamp: String) {
+        val root = rootInActiveWindow ?: return
+        if (root.packageName?.toString() != SurveyTestSettings.allowedPackage(this)) return
+        captureScreenText(root.windowId) { currentOcr ->
+            main.post { applyDecisionWithFreshScreen(d, oldStamp, currentOcr) }
+        }
+    }
+
+    private fun applyDecisionWithFreshScreen(d: JSONObject, oldStamp: String, ocrText: String) {
+        if (!SurveyTestSettings.enabled(this)) return
         val kind = d.optString("kind", "unknown").lowercase()
         val target = d.optInt("target", -1)
         val answer = d.optString("answer", "")
@@ -268,6 +296,8 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         if (root.packageName?.toString() != SurveyTestSettings.allowedPackage(this)) return
         val texts = mutableListOf<String>(); val controls = mutableListOf<Control>()
         collect(root, texts, controls, 0)
+        ocrText.lines().map { it.trim() }.filter { it.isNotBlank() }
+            .forEach { if (!texts.contains(it)) texts.add(it) }
         if (fingerprint(findQuestion(texts), controls) != oldStamp) {
             recycle(controls); SessionBus.post("Screen changed during reasoning. Action cancelled."); return
         }
