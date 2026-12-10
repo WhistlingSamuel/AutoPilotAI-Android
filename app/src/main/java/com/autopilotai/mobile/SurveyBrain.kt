@@ -53,14 +53,14 @@ object SurveyBrain {
                             "Only use personal details explicitly entered by the user. " +
                             "Use profile facts when relevant. For general knowledge, reason carefully. " +
                             "If the question needs unknown real personal information, return kind=unknown. " +
-                            "Never claim synthetic facts are real. Respond with one JSON object only, no markdown. " +
+                            "Respond with one JSON object only, no markdown. " +
                             "Schema: {\"kind\":\"text|choice|next|submit|unknown\"," +
                             "\"target\":0,\"answer\":\"\",\"confidence\":0.0," +
                             "\"memoryKey\":\"\",\"memoryValue\":\"\",\"reason\":\"\"}. " +
                             "target is a zero-based index from the supplied controls list. " +
                             "Use kind=text for editable text fields, choice for one radio/checkbox option, " +
                             "next for a Next/Continue button, submit only for a test form submit button. " +
-                            "Only save reusable synthetic profile information in memoryKey/memoryValue. " +
+                            "Only save reusable user-approved profile notes in memoryKey/memoryValue. " +
                             "Do not save general factual answers as personal profile data."
                         )
                     )
