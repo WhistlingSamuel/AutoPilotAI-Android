@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.graphics.Rect
 import android.view.MotionEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -32,17 +33,20 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     private var panelStatus: TextView? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var expanded = false
+    private var guiUnloaded = false
+    private var clickMarker: View? = null
     data class Control(val node: AccessibilityNodeInfo, val label: String, val editable: Boolean, val checkable: Boolean, val clickable: Boolean)
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         showNotification()
         createFloatingControls()
+        guiUnloaded = false
         SessionBus.post("Accessibility connected. Floating ST button is ready.")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (!SurveyTestSettings.enabled(this) || busy) return
+        if (guiUnloaded || !SurveyTestSettings.enabled(this) || busy) return
         val pkg = event?.packageName?.toString().orEmpty()
         if (pkg.isBlank() || pkg == packageName || isSystemPackage(pkg)) return
         var target = SurveyTestSettings.allowedPackage(this)
@@ -76,6 +80,13 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         val controls = mutableListOf<Control>()
         collect(root, texts, controls, 0)
         val question = findQuestion(texts)
+        val buttonSummary = controls.filter { it.clickable || it.checkable }
+            .map { it.label }.filter { it.isNotBlank() }.distinct().take(12)
+        if (buttonSummary.isNotEmpty()) {
+            val summary = "BUTTONS DETECTED: " + buttonSummary.joinToString(" | ")
+            setPanelStatus(summary.take(90))
+            SessionBus.post(summary)
+        }
         if (question.isBlank() || controls.isEmpty()) { recycle(controls); return }
         val stamp = fingerprint(question, controls)
         if (stamp == lastFingerprint) { recycle(controls); return }
@@ -88,7 +99,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             Visible screen text:
             ${texts.takeLast(35).joinToString("\n")}
             Main question: $question
-            Fictional test profile:
+            Saved test notes (only facts explicitly entered by the user):
             ${SurveyMemory.asPromptText(this)}
             Controls:
             $visibleControls
@@ -96,7 +107,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             {"kind":"text|choice|next|unknown","target":0,"answer":"","confidence":0.0,"memoryKey":"","memoryValue":"","reason":""}
             target is the zero-based control index. text fills editable controls. choice selects one matching visible option.
             next clicks a visible Next or Continue button. Use unknown if the answer is missing or uncertain.
-            Use profile data for synthetic persona questions and general knowledge for factual questions.
+            Use saved notes only when directly relevant. Never invent personal details; use unknown if not saved.
             Only save reusable synthetic profile facts in memoryKey/memoryValue.
         """.trimIndent()
         recycle(controls)
@@ -191,6 +202,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             }
             else -> false
         }
+        if (acted && c != null) showClickMarker(c.node)
         recycle(controls)
         if (acted) {
             setPanelStatus("ANSWERED — SCANNING")
@@ -247,11 +259,63 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             SurveyTestSettings.setEnabled(this, false); SurveyTestSettings.clearTarget(this)
             lastFingerprint = ""; setPanelStatus("PAUSED"); SessionBus.post("Automation paused.")
         })
-        box.addView(makeButton("HIDE") { togglePanel() })
+        box.addView(makeButton("HIDE PANEL") { togglePanel() })
+        box.addView(makeButton("UNLOAD GUI") { unloadGui() })
         panel = box
         panelParams = WindowManager.LayoutParams(dp(238), WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.END; x = dp(10); y = dp(235) }
+    }
+
+
+    private fun unloadGui() {
+        SurveyTestSettings.setEnabled(this, false)
+        SurveyTestSettings.clearTarget(this)
+        guiUnloaded = true
+        expanded = false
+        runCatching { panel?.let { wm?.removeView(it) } }
+        runCatching { bubble?.let { wm?.removeView(it) } }
+        runCatching { clickMarker?.let { wm?.removeView(it) } }
+        panel = null
+        bubble = null
+        clickMarker = null
+        SessionBus.post("GUI unloaded and automation paused. Re-enable Accessibility to restore the floating button.")
+    }
+
+    private fun showClickMarker(node: AccessibilityNodeInfo) {
+        val bounds = android.graphics.Rect()
+        node.getBoundsInScreen(bounds)
+        if (bounds.isEmpty) return
+        main.post {
+            val manager = wm ?: return@post
+            runCatching { clickMarker?.let { manager.removeView(it) } }
+            val marker = TextView(this).apply {
+                text = "CLICK"
+                textSize = 10f
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.rgb(20, 145, 75))
+                elevation = dp(12).toFloat()
+            }
+            val params = WindowManager.LayoutParams(
+                maxOf(dp(44), bounds.width()), maxOf(dp(30), bounds.height()),
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.LEFT
+                x = bounds.left
+                y = bounds.top
+            }
+            clickMarker = marker
+            runCatching { manager.addView(marker, params) }
+            main.postDelayed({
+                runCatching { clickMarker?.let { manager.removeView(it) } }
+                clickMarker = null
+            }, 2000L)
+        }
     }
 
     private fun makeButton(label: String, action: () -> Unit) =
@@ -299,6 +363,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         main.removeCallbacksAndMessages(null)
         runCatching { bubble?.let { wm?.removeView(it) } }
         runCatching { panel?.let { wm?.removeView(it) } }
+        runCatching { clickMarker?.let { wm?.removeView(it) } }
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(7309)
         super.onDestroy()
     }
