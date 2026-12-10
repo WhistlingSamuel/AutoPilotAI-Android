@@ -81,7 +81,7 @@ object SurveyBrain {
                 return@execute
             }
             try {
-                callback(active.sendMessage(prompt), null)
+                callback(active.sendMessage(prompt).toString(), null)
             } catch (e: Exception) {
                 callback(null, e.message ?: e.javaClass.simpleName)
             }
