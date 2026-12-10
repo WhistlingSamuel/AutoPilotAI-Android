@@ -41,20 +41,22 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     private var panelParams: WindowManager.LayoutParams? = null
     private var expanded = false
     private var guiUnloaded = false
+    @Volatile private var sessionActive = false
     private var clickMarker: View? = null
     private val textRecognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     data class Control(val node: AccessibilityNodeInfo, val label: String, val editable: Boolean, val checkable: Boolean, val clickable: Boolean)
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        sessionActive = true
+        guiUnloaded = false
         showNotification()
         createFloatingControls()
-        guiUnloaded = false
         SessionBus.post("Accessibility connected. Floating ST button is ready.")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (guiUnloaded || !SurveyTestSettings.enabled(this) || busy) return
+        if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this) || busy) return
         val pkg = event?.packageName?.toString().orEmpty()
         if (pkg.isBlank() || pkg == packageName || isSystemPackage(pkg)) return
         var target = SurveyTestSettings.allowedPackage(this)
@@ -81,8 +83,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     private val scanRunnable = Runnable { scanCurrentWindow() }
 
     private fun scanCurrentWindow() {
-        if (!SurveyTestSettings.enabled(this) || busy) return
-        val root = rootInActiveWindow ?: run {
+        if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this) || busy) return ?: run {
             setPanelStatus("NO ACCESSIBILITY WINDOW")
             SessionBus.post("No accessibility window found.")
             return
@@ -93,7 +94,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         }
         val windowId = root.windowId
         captureScreenText(windowId) { ocrText ->
-            if (!SurveyTestSettings.enabled(this) || busy) return@captureScreenText
+            if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this) || busy) return@captureScreenText
             processScannedScreen(ocrText)
         }
     }
@@ -220,6 +221,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         SurveyBrain.ask(prompt) { raw, error ->
             main.post {
                 busy = false
+                if (!sessionActive || guiUnloaded) return@post
                 if (error != null) {
                     setPanelStatus("LOCAL AI ERROR")
                     SessionBus.post("LOCAL AI ERROR: " + error)
@@ -279,7 +281,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     }
 
     private fun applyDecisionWithFreshScreen(d: JSONObject, oldStamp: String, ocrText: String) {
-        if (!SurveyTestSettings.enabled(this)) return
+        if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this)) return
         val kind = d.optString("kind", "unknown").lowercase()
         val target = d.optInt("target", -1)
         val answer = d.optString("answer", "")
@@ -388,7 +390,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             lastFingerprint = ""; setPanelStatus("PAUSED"); SessionBus.post("Automation paused.")
         })
         box.addView(makeButton("HIDE PANEL") { togglePanel() })
-        box.addView(makeButton("UNLOAD GUI") { unloadGui() })
+        box.addView(makeButton("CLOSE & STOP") { unloadGui() })
         panel = box
         panelParams = WindowManager.LayoutParams(dp(238), WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
@@ -396,18 +398,34 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     }
 
 
+    // Closing is deliberately different from HIDE PANEL:
+    // it disarms automation, cancels queued scans, unloads the local model,
+    // removes every overlay/notification, and disables this AccessibilityService.
+    // HIDE PANEL only collapses the panel and leaves an armed session running.
     private fun unloadGui() {
+        if (!sessionActive) return
+        sessionActive = false
+        guiUnloaded = true
         SurveyTestSettings.setEnabled(this, false)
         SurveyTestSettings.clearTarget(this)
-        guiUnloaded = true
-        expanded = false
+        lastFingerprint = ""
+        busy = false
+        main.removeCallbacksAndMessages(null)
+
         runCatching { panel?.let { wm?.removeView(it) } }
         runCatching { bubble?.let { wm?.removeView(it) } }
         runCatching { clickMarker?.let { wm?.removeView(it) } }
         panel = null
         bubble = null
         clickMarker = null
-        SessionBus.post("GUI unloaded and automation paused. Re-enable Accessibility to restore the floating button.")
+        expanded = false
+
+        SurveyBrain.unload()
+        runCatching {
+            (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(7309)
+        }
+        SessionBus.post("STOPPED. Automation disarmed, local AI unloading, overlays removed. Accessibility service disabled; re-enable it manually to use the agent again.")
+        runCatching { disableSelf() }
     }
 
     private fun showClickMarker(node: AccessibilityNodeInfo) {
@@ -490,9 +508,19 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             .setOngoing(true).build())
     }
 
-    override fun onInterrupt() { SessionBus.post("Android interrupted accessibility.") }
+    override fun onInterrupt() {
+        SurveyTestSettings.setEnabled(this, false)
+        SurveyTestSettings.clearTarget(this)
+        busy = false
+        lastFingerprint = ""
+        SessionBus.post("Android interrupted accessibility. Automation paused.")
+    }
     override fun onDestroy() {
+        sessionActive = false
+        SurveyTestSettings.setEnabled(this, false)
+        SurveyTestSettings.clearTarget(this)
         main.removeCallbacksAndMessages(null)
+        SurveyBrain.unload()
         runCatching { bubble?.let { wm?.removeView(it) } }
         runCatching { panel?.let { wm?.removeView(it) } }
         runCatching { clickMarker?.let { wm?.removeView(it) } }
