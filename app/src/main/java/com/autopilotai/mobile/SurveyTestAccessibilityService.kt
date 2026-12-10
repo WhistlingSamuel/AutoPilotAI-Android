@@ -5,12 +5,19 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 import org.json.JSONObject
 import java.security.MessageDigest
 
@@ -19,34 +26,45 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     private var busy = false
     private var lastFingerprint = ""
     private var lastScanAt = 0L
-
-    data class Control(
-        val node: AccessibilityNodeInfo,
-        val label: String,
-        val editable: Boolean,
-        val checkable: Boolean,
-        val clickable: Boolean
-    )
+    private var wm: WindowManager? = null
+    private var bubble: TextView? = null
+    private var panel: LinearLayout? = null
+    private var panelStatus: TextView? = null
+    private var panelParams: WindowManager.LayoutParams? = null
+    private var expanded = false
+    data class Control(val node: AccessibilityNodeInfo, val label: String, val editable: Boolean, val checkable: Boolean, val clickable: Boolean)
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         showNotification()
-        SessionBus.post("Survey test accessibility connected.")
+        createFloatingControls()
+        SessionBus.post("Accessibility connected. Floating ST button is ready.")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!SurveyTestSettings.enabled(this) || busy) return
         val pkg = event?.packageName?.toString().orEmpty()
-        if (pkg.isBlank() || pkg == packageName) return
-        val allowed = SurveyTestSettings.allowedPackage(this)
-        if (allowed.isBlank() || pkg != allowed) return
-
+        if (pkg.isBlank() || pkg == packageName || isSystemPackage(pkg)) return
+        var target = SurveyTestSettings.allowedPackage(this)
+        if (target.isBlank()) {
+            SurveyTestSettings.setAllowedPackage(this, pkg)
+            target = pkg
+            lastFingerprint = ""
+            setPanelStatus("TEST APP LOCKED: " + pkg)
+            SessionBus.post("Automatically selected test app: " + pkg)
+        }
+        if (pkg != target) return
         val now = System.currentTimeMillis()
-        if (now - lastScanAt < 900L) return
+        if (now - lastScanAt < 850L) return
         lastScanAt = now
         main.removeCallbacks(scanRunnable)
-        main.postDelayed(scanRunnable, 450L)
+        main.postDelayed(scanRunnable, 350L)
     }
+
+    private fun isSystemPackage(pkg: String) =
+        pkg == "com.android.systemui" || pkg == "com.android.permissioncontroller" ||
+        pkg == "com.google.android.permissioncontroller" || pkg == "com.android.launcher3" ||
+        pkg.startsWith("com.motorola.launcher")
 
     private val scanRunnable = Runnable { scanCurrentWindow() }
 
@@ -54,209 +72,243 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         if (!SurveyTestSettings.enabled(this) || busy) return
         val root = rootInActiveWindow ?: return
         if (root.packageName?.toString() != SurveyTestSettings.allowedPackage(this)) return
-
-        val allText = mutableListOf<String>()
+        val texts = mutableListOf<String>()
         val controls = mutableListOf<Control>()
-        collect(root, allText, controls, 0)
-        if (controls.isEmpty()) return
-
-        val question = allText.lastOrNull { it.contains("?") }
-            ?: allText.lastOrNull { it.length in 8..240 }
-            ?: return
-        val fingerprintSource = question + "|" + controls.joinToString("|") { it.label }
-        val fingerprint = MessageDigest.getInstance("SHA-256")
-            .digest(fingerprintSource.toByteArray())
-            .joinToString("") { "%02x".format(it) }
-        if (fingerprint == lastFingerprint) return
-        lastFingerprint = fingerprint
-
-        val controlText = controls.mapIndexed { index, c ->
-            "$index: label=\"${c.label}\", editable=${c.editable}, checkable=${c.checkable}, clickable=${c.clickable}"
+        collect(root, texts, controls, 0)
+        val question = findQuestion(texts)
+        if (question.isBlank() || controls.isEmpty()) { recycle(controls); return }
+        val stamp = fingerprint(question, controls)
+        if (stamp == lastFingerprint) { recycle(controls); return }
+        lastFingerprint = stamp
+        val visibleControls = controls.mapIndexed { i, c ->
+            i.toString() + ": " + c.label + " [editable=" + c.editable + ", checkable=" + c.checkable + ", clickable=" + c.clickable + "]"
         }.joinToString("\n")
         val prompt = """
-            This is a controlled synthetic survey-form test in an app explicitly allowlisted by the user.
-            Current question: $question
-            Synthetic test profile (fictional, not the device owner's real identity):
+            You are testing a synthetic form in an app the user explicitly armed.
+            Visible screen text:
+            ${texts.takeLast(35).joinToString("\n")}
+            Main question: $question
+            Fictional test profile:
             ${SurveyMemory.asPromptText(this)}
-            Visible interactive controls:
-            $controlText
-
-            Choose one sensible action. For personal fields, use only the synthetic profile.
-            For general factual questions, reason from knowledge. If insufficient information, choose unknown.
-            Do not invent real personal facts. Return the required JSON only.
+            Controls:
+            $visibleControls
+            Return one JSON object only:
+            {"kind":"text|choice|next|unknown","target":0,"answer":"","confidence":0.0,"memoryKey":"","memoryValue":"","reason":""}
+            target is the zero-based control index. text fills editable controls. choice selects one matching visible option.
+            next clicks a visible Next or Continue button. Use unknown if the answer is missing or uncertain.
+            Use profile data for synthetic persona questions and general knowledge for factual questions.
+            Only save reusable synthetic profile facts in memoryKey/memoryValue.
         """.trimIndent()
-
+        recycle(controls)
         busy = true
-        SessionBus.post("Question detected: $question")
+        setPanelStatus("READING QUESTION...")
+        SessionBus.post("Detected: " + question)
         SurveyBrain.ask(prompt) { raw, error ->
             main.post {
                 busy = false
                 if (error != null) {
-                    SessionBus.post("LOCAL AI ERROR: $error")
+                    setPanelStatus("LOCAL AI ERROR")
+                    SessionBus.post("LOCAL AI ERROR: " + error)
                     return@post
                 }
                 val decision = parseDecision(raw.orEmpty())
                 if (decision == null) {
-                    SessionBus.post("AI response could not be parsed; no control changed.")
-                    return@post
-                }
-                applyDecision(decision, fingerprint)
+                    setPanelStatus("AI RESPONSE NOT UNDERSTOOD")
+                    SessionBus.post("AI response could not be parsed; nothing changed.")
+                } else applyDecision(decision, stamp)
             }
         }
     }
 
-    private fun collect(
-        node: AccessibilityNodeInfo,
-        texts: MutableList<String>,
-        controls: MutableList<Control>,
-        depth: Int
-    ) {
+    private fun findQuestion(texts: List<String>): String =
+        texts.lastOrNull { it.contains("?") && it.length in 5..300 }
+            ?: texts.lastOrNull { it.length in 12..220 }.orEmpty()
+
+    private fun fingerprint(question: String, controls: List<Control>): String {
+        val source = question + "|" + controls.joinToString("|") {
+            it.label + ":" + it.editable + ":" + it.checkable + ":" + it.clickable
+        }
+        return MessageDigest.getInstance("SHA-256").digest(source.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    private fun collect(node: AccessibilityNodeInfo, texts: MutableList<String>, controls: MutableList<Control>, depth: Int) {
         if (depth > 18 || !node.isVisibleToUser) return
-        val label = listOf(
-            node.text?.toString(),
-            node.contentDescription?.toString(),
-            node.hintText?.toString()
-        ).filterNotNull().map { it.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
-        if (label.isNotBlank()) texts += label
+        val label = listOf(node.text?.toString(), node.contentDescription?.toString(), node.hintText?.toString())
+            .filterNotNull().map { it.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
+        if (label.isNotBlank()) texts.add(label)
         if (node.isEditable || node.isCheckable || node.isClickable) {
-            controls += Control(
-                node = AccessibilityNodeInfo.obtain(node),
-                label = label.ifBlank { node.className?.toString().orEmpty() },
-                editable = node.isEditable,
-                checkable = node.isCheckable,
-                clickable = node.isClickable
-            )
+            controls.add(Control(AccessibilityNodeInfo.obtain(node), label.ifBlank { node.className?.toString().orEmpty() },
+                node.isEditable, node.isCheckable, node.isClickable))
         }
         for (i in 0 until node.childCount) {
-            node.getChild(i)?.let { child ->
-                collect(child, texts, controls, depth + 1)
-                child.recycle()
-            }
+            val child = node.getChild(i) ?: continue
+            collect(child, texts, controls, depth + 1)
+            child.recycle()
         }
     }
 
+    private fun recycle(controls: List<Control>) { controls.forEach { runCatching { it.node.recycle() } } }
+
     private fun parseDecision(raw: String): JSONObject? {
-        val start = raw.indexOf('{')
-        val end = raw.lastIndexOf('}')
+        val start = raw.indexOf('{'); val end = raw.lastIndexOf('}')
         if (start < 0 || end <= start) return null
         return runCatching { JSONObject(raw.substring(start, end + 1)) }.getOrNull()
     }
 
-    private fun applyDecision(decision: JSONObject, fingerprint: String) {
-        val kind = decision.optString("kind", "unknown").lowercase()
-        val target = decision.optInt("target", -1)
-        val answer = decision.optString("answer", "")
-        val confidence = decision.optDouble("confidence", 0.0)
-        val memoryKey = decision.optString("memoryKey", "")
-        val memoryValue = decision.optString("memoryValue", "")
-        val reason = decision.optString("reason", "")
-
-        if (kind == "unknown" || confidence < 0.45) {
-            SessionBus.post("NEEDS INPUT: ${reason.ifBlank { "Not enough confidence." }}")
+    private fun applyDecision(d: JSONObject, oldStamp: String) {
+        val kind = d.optString("kind", "unknown").lowercase()
+        val target = d.optInt("target", -1)
+        val answer = d.optString("answer", "")
+        val confidence = d.optDouble("confidence", 0.0)
+        val memoryKey = d.optString("memoryKey", "")
+        val memoryValue = d.optString("memoryValue", "")
+        val reason = d.optString("reason", "")
+        if (kind == "unknown" || confidence < 0.55) {
+            setPanelStatus("NEEDS INPUT")
+            SessionBus.post("NEEDS INPUT: " + reason.ifBlank { "Not enough confidence." })
             return
         }
-
         val root = rootInActiveWindow ?: return
         if (root.packageName?.toString() != SurveyTestSettings.allowedPackage(this)) return
-        val texts = mutableListOf<String>()
-        val controls = mutableListOf<Control>()
+        val texts = mutableListOf<String>(); val controls = mutableListOf<Control>()
         collect(root, texts, controls, 0)
-        val currentFingerprint = MessageDigest.getInstance("SHA-256")
-            .digest((texts.lastOrNull { it.contains("?") }.orEmpty() + "|" + controls.joinToString("|") { it.label }).toByteArray())
-            .joinToString("") { "%02x".format(it) }
-        if (currentFingerprint != fingerprint) {
-            SessionBus.post("Screen changed while the model was thinking; stale answer discarded.")
-            return
+        if (fingerprint(findQuestion(texts), controls) != oldStamp) {
+            recycle(controls); SessionBus.post("Screen changed during reasoning. Action cancelled."); return
         }
-
-        if (target !in controls.indices && kind !in listOf("unknown")) {
-            SessionBus.post("AI selected a control that is not available. Nothing was changed.")
-            return
-        }
-        val control = controls.getOrNull(target)
+        val c = controls.getOrNull(target)
         val acted = when (kind) {
-            "text" -> {
-                if (control?.editable != true || answer.isBlank()) false
-                else {
-                    val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, answer) }
-                    control.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-                }
-            }
-            "choice" -> {
-                if (control?.checkable != true && control?.clickable != true) false
-                else control.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            }
+            "text" -> if (c?.editable == true && answer.isNotBlank()) {
+                c.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, answer)
+                })
+            } else false
+            "choice" -> if (c != null && (c.checkable || c.clickable)) c.node.performAction(AccessibilityNodeInfo.ACTION_CLICK) else false
             "next" -> {
-                val label = control?.label.orEmpty().lowercase()
-                if (control?.clickable != true || !(label.contains("next") || label.contains("continue"))) false
-                else control.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            }
-            "submit" -> {
-                val label = control?.label.orEmpty().lowercase()
-                val allowed = SurveyTestSettings.allowSubmit(this)
-                if (!allowed || control?.clickable != true || !(label.contains("submit") || label.contains("finish"))) false
-                else control.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                val label = c?.label.orEmpty().lowercase()
+                if (c?.clickable == true && (label.contains("next") || label.contains("continue")))
+                    c.node.performAction(AccessibilityNodeInfo.ACTION_CLICK) else false
             }
             else -> false
         }
-        controls.forEach { runCatching { it.node.recycle() } }
-
+        recycle(controls)
         if (acted) {
-            SessionBus.post("TEST ACTION: $kind | confidence ${"%.2f".format(confidence)} | $reason")
+            setPanelStatus("ANSWERED — SCANNING")
+            SessionBus.post("TEST ACTION: " + kind + " | " + reason)
             if (memoryKey.isNotBlank() && memoryValue.isNotBlank() && confidence >= 0.75) {
                 SurveyMemory.put(this, memoryKey, memoryValue)
-                SessionBus.post("Synthetic test memory updated: $memoryKey")
+                SessionBus.post("Memory learned: " + memoryKey)
             }
             lastFingerprint = ""
         } else {
-            SessionBus.post("Action not performed. Check the control type or the test-submit setting.")
+            setPanelStatus("NO ACTION")
+            SessionBus.post("AI target did not match an available control.")
         }
     }
+
+    private fun createFloatingControls() {
+        wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        val b = TextView(this).apply {
+            text = "ST"; textSize = 15f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(45, 45, 45)); elevation = dp(8).toFloat()
+            setOnClickListener { togglePanel() }
+        }
+        bubble = b
+        val bp = WindowManager.LayoutParams(dp(48), dp(48), WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT)
+        bp.gravity = Gravity.TOP or Gravity.END; bp.x = dp(10); bp.y = dp(180)
+        runCatching { wm?.addView(b, bp) }
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(8), dp(8), dp(8))
+            setBackgroundColor(Color.rgb(27, 27, 27)); elevation = dp(10).toFloat()
+        }
+        box.addView(TextView(this).apply {
+            text = "SURVEY AGENT  •  DRAG"; textSize = 12f; setTextColor(Color.WHITE)
+            setPadding(dp(8), dp(10), dp(8), dp(10)); setBackgroundColor(Color.rgb(68, 68, 68))
+            setOnTouchListener { _, e -> dragPanel(e) }
+        })
+        panelStatus = TextView(this).apply {
+            text = "OFF — tap ARM"; textSize = 11f; setTextColor(Color.rgb(150, 210, 160))
+            setPadding(dp(5), dp(8), dp(5), dp(8))
+        }
+        box.addView(panelStatus)
+        box.addView(makeButton("ARM / START") {
+            if (!SurveyBrain.isReady()) {
+                setPanelStatus("DOWNLOAD AI IN MAIN APP FIRST")
+                SessionBus.post("Cannot start: local AI is not loaded.")
+            } else {
+                SurveyTestSettings.clearTarget(this); SurveyTestSettings.setEnabled(this, true)
+                lastFingerprint = ""; setPanelStatus("ARMED — OPEN TEST APP")
+                SessionBus.post("Armed. The next app you open is selected automatically.")
+            }
+        })
+        box.addView(makeButton("PAUSE") {
+            SurveyTestSettings.setEnabled(this, false); SurveyTestSettings.clearTarget(this)
+            lastFingerprint = ""; setPanelStatus("PAUSED"); SessionBus.post("Automation paused.")
+        })
+        box.addView(makeButton("HIDE") { togglePanel() })
+        panel = box
+        panelParams = WindowManager.LayoutParams(dp(238), WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.END; x = dp(10); y = dp(235) }
+    }
+
+    private fun makeButton(label: String, action: () -> Unit) =
+        Button(this).apply { text = label; isAllCaps = false; textSize = 11f; setOnClickListener { action() } }
+
+    private fun togglePanel() {
+        val manager = wm ?: return; val view = panel ?: return
+        if (expanded) { runCatching { manager.removeView(view) }; expanded = false }
+        else { runCatching { manager.addView(view, panelParams) }; expanded = true }
+    }
+
+    private var startX = 0
+    private var startY = 0
+    private var downX = 0f
+    private var downY = 0f
+    private fun dragPanel(e: MotionEvent): Boolean {
+        val p = panelParams ?: return false
+        when (e.action) {
+            MotionEvent.ACTION_DOWN -> { startX = p.x; startY = p.y; downX = e.rawX; downY = e.rawY; return true }
+            MotionEvent.ACTION_MOVE -> {
+                p.x = startX - (e.rawX - downX).toInt()
+                p.y = startY + (e.rawY - downY).toInt()
+                runCatching { wm?.updateViewLayout(panel, p) }; return true
+            }
+        }
+        return false
+    }
+
+    private fun setPanelStatus(value: String) { main.post { panelStatus?.text = value } }
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     private fun showNotification() {
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        val channel = "survey_test_agent"
-        if (Build.VERSION.SDK_INT >= 26) {
-            manager.createNotificationChannel(
-                NotificationChannel(channel, "Survey test agent", NotificationManager.IMPORTANCE_LOW)
-            )
-        }
-        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, channel)
-        else @Suppress("DEPRECATION") Notification.Builder(this)
-        manager.notify(
-            7309,
-            builder.setSmallIcon(android.R.drawable.ic_menu_edit)
-                .setContentTitle("Survey Test Agent")
-                .setContentText("Accessibility is connected. Automation is controlled from the app.")
-                .setOngoing(true)
-                .build()
-        )
+        if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(
+            NotificationChannel("survey_test_agent", "Survey test agent", NotificationManager.IMPORTANCE_LOW))
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "survey_test_agent")
+            else @Suppress("DEPRECATION") Notification.Builder(this)
+        manager.notify(7309, builder.setSmallIcon(android.R.drawable.ic_menu_edit)
+            .setContentTitle("Survey Test Agent").setContentText("Floating controls are active.")
+            .setOngoing(true).build())
     }
 
-    override fun onInterrupt() {
-        SessionBus.post("Android interrupted the survey test service.")
-    }
-
+    override fun onInterrupt() { SessionBus.post("Android interrupted accessibility.") }
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
-        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        manager.cancel(7309)
+        runCatching { bubble?.let { wm?.removeView(it) } }
+        runCatching { panel?.let { wm?.removeView(it) } }
+        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(7309)
         super.onDestroy()
     }
 }
 
 object SurveyTestSettings {
     private const val PREFS = "survey_test_settings"
-    fun enabled(context: android.content.Context) =
-        context.getSharedPreferences(PREFS, 0).getBoolean("enabled", false)
-    fun setEnabled(context: android.content.Context, value: Boolean) =
-        context.getSharedPreferences(PREFS, 0).edit().putBoolean("enabled", value).apply()
-    fun allowedPackage(context: android.content.Context) =
-        context.getSharedPreferences(PREFS, 0).getString("allowed_package", "").orEmpty()
-    fun setAllowedPackage(context: android.content.Context, value: String) =
-        context.getSharedPreferences(PREFS, 0).edit().putString("allowed_package", value.trim()).apply()
-    fun allowSubmit(context: android.content.Context) =
-        context.getSharedPreferences(PREFS, 0).getBoolean("allow_submit", false)
-    fun setAllowSubmit(context: android.content.Context, value: Boolean) =
-        context.getSharedPreferences(PREFS, 0).edit().putBoolean("allow_submit", value).apply()
+    fun enabled(c: android.content.Context) = c.getSharedPreferences(PREFS, 0).getBoolean("enabled", false)
+    fun setEnabled(c: android.content.Context, v: Boolean) = c.getSharedPreferences(PREFS, 0).edit().putBoolean("enabled", v).apply()
+    fun allowedPackage(c: android.content.Context) = c.getSharedPreferences(PREFS, 0).getString("allowed_package", "").orEmpty()
+    fun setAllowedPackage(c: android.content.Context, v: String) = c.getSharedPreferences(PREFS, 0).edit().putString("allowed_package", v.trim()).apply()
+    fun clearTarget(c: android.content.Context) = c.getSharedPreferences(PREFS, 0).edit().remove("allowed_package").apply()
 }
