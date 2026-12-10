@@ -83,7 +83,8 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     private val scanRunnable = Runnable { scanCurrentWindow() }
 
     private fun scanCurrentWindow() {
-        if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this) || busy) return ?: run {
+        if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this) || busy) return
+        val root = rootInActiveWindow ?: run {
             setPanelStatus("NO ACCESSIBILITY WINDOW")
             SessionBus.post("No accessibility window found.")
             return
