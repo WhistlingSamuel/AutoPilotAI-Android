@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -295,7 +296,11 @@ class SurveyTestAccessibilityService : AccessibilityService() {
                 textSize = 10f
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
-                setBackgroundColor(Color.rgb(20, 145, 75))
+                background = GradientDrawable().apply {
+                    setColor(Color.argb(35, 20, 180, 90))
+                    setStroke(dp(3), Color.rgb(20, 210, 100))
+                    cornerRadius = dp(5).toFloat()
+                }
                 elevation = dp(12).toFloat()
             }
             val params = WindowManager.LayoutParams(
