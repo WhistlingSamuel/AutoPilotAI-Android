@@ -11,11 +11,7 @@ object SurveyMemory {
     fun read(context: Context): JSONObject {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(DATA, null)
-        if (raw.isNullOrBlank()) {
-            return JSONObject()
-                .put("age", "22")
-                .put("persona", "synthetic test persona; not a real person's details")
-        }
+        if (raw.isNullOrBlank()) return JSONObject()
         return runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
     }
 
@@ -64,9 +60,6 @@ object SurveyMemory {
                 val value = line.substring(split + 1).trim()
                 if (key.isNotBlank() && value.isNotBlank()) profile.put(key, value)
             }
-        }
-        if (!profile.has("persona")) {
-            profile.put("persona", "synthetic test persona; not a real person's details")
         }
         write(context, profile)
     }
