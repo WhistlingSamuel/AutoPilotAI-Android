@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">AutoPilot AI</string>
-    <string name="accessibility_description">Allows AutoPilot AI to perform gestures only during a session you start.</string>
+    <string name="app_name">Survey Test Agent</string>
+    <string name="accessibility_description">Reads accessible controls only in the explicitly allowlisted test application while Survey Test Agent is enabled.</string>
 </resources>
