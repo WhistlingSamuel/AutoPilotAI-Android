@@ -133,7 +133,7 @@ class SurveyActivity : Activity() {
                 connection.connect()
                 require(connection.responseCode in 200..299) { "Download server returned HTTP " + connection.responseCode }
                 val expected = connection.contentLengthLong
-                require(expected in MIN_MODEL_BYTES..MAX_MODEL_BYTES) { "Unexpected model size: " + expected + " bytes." }
+                require(expected <= 0L || expected in MIN_MODEL_BYTES..MAX_MODEL_BYTES) { "Unexpected model size: " + expected + " bytes." }
                 var total = 0L
                 connection.inputStream.use { input ->
                     temp.outputStream().buffered().use { output ->
@@ -144,14 +144,14 @@ class SurveyActivity : Activity() {
                             output.write(buffer, 0, count)
                             total += count
                             if (total % (8L * 1024 * 1024) < buffer.size) {
-                                val percent = (total * 100 / expected).toInt()
-                                runOnUiThread { setStatus("DOWNLOADING OFFLINE AI: " + percent + "%") }
+                                val progress = if (expected > 0L) (total * 100 / expected).toInt().toString() + "%" else (total / (1024L * 1024L)).toString() + " MB"
+                                runOnUiThread { setStatus("DOWNLOADING OFFLINE AI: " + progress) }
                             }
                         }
                     }
                 }
                 connection.disconnect()
-                require(total == expected && total in MIN_MODEL_BYTES..MAX_MODEL_BYTES) { "Download incomplete or size mismatch." }
+                require((expected <= 0L || total == expected) && total in MIN_MODEL_BYTES..MAX_MODEL_BYTES) { "Download incomplete or size mismatch." }
                 if (modelFile.exists()) modelFile.delete()
                 check(temp.renameTo(modelFile)) { "Could not save model to app storage." }
                 runOnUiThread {
