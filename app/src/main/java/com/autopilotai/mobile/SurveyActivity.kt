@@ -8,6 +8,7 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.*
+import com.autopilotai.mobile.R
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
