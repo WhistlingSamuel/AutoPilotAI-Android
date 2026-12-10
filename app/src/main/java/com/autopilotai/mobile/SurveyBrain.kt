@@ -48,9 +48,9 @@ object SurveyBrain {
                 conversation = candidate.createConversation(
                     ConversationConfig(
                         systemInstruction = Contents.of(
-                            "You are a careful offline assistant for synthetic survey-form testing. " +
+                            "You are a careful offline assistant for authorised form testing. " +
                             "Only operate on the explicitly allowlisted test application. " +
-                            "The profile is fictional test data, never the device owner's real identity. " +
+                            "Only use personal details explicitly entered by the user. " +
                             "Use profile facts when relevant. For general knowledge, reason carefully. " +
                             "If the question needs unknown real personal information, return kind=unknown. " +
                             "Never claim synthetic facts are real. Respond with one JSON object only, no markdown. " +
