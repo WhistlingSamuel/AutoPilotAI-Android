@@ -5,11 +5,13 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.graphics.Color
+import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Display
 import android.view.Gravity
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
@@ -23,6 +25,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONObject
 import java.security.MessageDigest
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 
 class SurveyTestAccessibilityService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
@@ -37,6 +42,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     private var expanded = false
     private var guiUnloaded = false
     private var clickMarker: View? = null
+    private val textRecognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     data class Control(val node: AccessibilityNodeInfo, val label: String, val editable: Boolean, val checkable: Boolean, val clickable: Boolean)
 
     override fun onServiceConnected() {
@@ -78,16 +84,71 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         if (!SurveyTestSettings.enabled(this) || busy) return
         val root = rootInActiveWindow ?: run {
             setPanelStatus("NO ACCESSIBILITY WINDOW")
-            SessionBus.post("No accessibility window found. Check the target app exposes its controls.")
+            SessionBus.post("No accessibility window found.")
             return
         }
         if (root.packageName?.toString() != SurveyTestSettings.allowedPackage(this)) {
             setPanelStatus("WAITING FOR LOCKED TEST APP")
             return
         }
+        val windowId = root.windowId
+        captureScreenText(windowId) { ocrText ->
+            if (!SurveyTestSettings.enabled(this) || busy) return@captureScreenText
+            processScannedScreen(ocrText)
+        }
+    }
+
+    // Captures only the currently armed app window. The bitmap exists in memory
+    // only and is discarded after local OCR; no image file is created.
+    private fun captureScreenText(windowId: Int, callback: (String) -> Unit) {
+        if (Build.VERSION.SDK_INT < 30) {
+            callback("")
+            return
+        }
+        runCatching {
+            takeScreenshotOfWindow(windowId, mainExecutor, object : TakeScreenshotCallback {
+                override fun onSuccess(screenshot: ScreenshotResult) {
+                    val buffer = screenshot.hardwareBuffer
+                    val bitmap = runCatching {
+                        Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                    }.getOrNull()
+                    if (bitmap == null) {
+                        buffer.close()
+                        callback("")
+                        return
+                    }
+                    textRecognizer.process(InputImage.fromBitmap(bitmap, 0))
+                        .addOnSuccessListener { result ->
+                            runCatching { bitmap.recycle() }
+                            runCatching { buffer.close() }
+                            callback(result.text)
+                        }
+                        .addOnFailureListener {
+                            runCatching { bitmap.recycle() }
+                            runCatching { buffer.close() }
+                            callback("")
+                        }
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    callback("")
+                }
+            })
+        }.onFailure { callback("") }
+    }
+
+    private fun processScannedScreen(ocrText: String) {
+        if (!SurveyTestSettings.enabled(this) || busy) return
+        val root = rootInActiveWindow ?: run {
+            setPanelStatus("NO ACCESSIBILITY WINDOW")
+            return
+        }
+        if (root.packageName?.toString() != SurveyTestSettings.allowedPackage(this)) return
         val texts = mutableListOf<String>()
         val controls = mutableListOf<Control>()
         collect(root, texts, controls, 0)
+        val visualLines = ocrText.lines().map { it.trim() }.filter { it.isNotBlank() }
+        visualLines.forEach { if (!texts.contains(it)) texts.add(it) }
         val question = findQuestion(texts)
         val buttonSummary = controls.filter { it.clickable || it.checkable }
             .map { it.label }.filter { it.isNotBlank() }.distinct().take(12)
@@ -96,26 +157,29 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             setPanelStatus(summary.take(90))
             SessionBus.post(summary)
         }
-        if (controls.isEmpty()) {
-            setPanelStatus("NO BUTTONS OR FIELDS EXPOSED")
-            SessionBus.post("The current screen exposes no accessible buttons or fields.")
+        if (controls.isEmpty() && texts.isEmpty()) {
+            setPanelStatus("NO TEXT OR CONTROLS FOUND")
+            SessionBus.post("No readable screen text or accessible controls were found.")
             recycle(controls)
             return
         }
         if (question.isBlank()) {
-            setPanelStatus("BUTTONS FOUND — NO QUESTION TEXT")
+            setPanelStatus(if (controls.isEmpty()) "OCR FOUND NO QUESTION" else "BUTTONS FOUND — NO QUESTION TEXT")
             recycle(controls)
             return
         }
         val stamp = fingerprint(question, controls)
         if (stamp == lastFingerprint) { recycle(controls); return }
         lastFingerprint = stamp
-        val visibleControls = controls.mapIndexed { i, c ->
-            i.toString() + ": " + c.label + " [editable=" + c.editable + ", checkable=" + c.checkable + ", clickable=" + c.clickable + "]"
-        }.joinToString("\n")
+        val visibleControls = if (controls.isEmpty()) "No accessible controls exposed." else
+            controls.mapIndexed { i, c ->
+                i.toString() + ": " + c.label + " [editable=" + c.editable + ", checkable=" + c.checkable + ", clickable=" + c.clickable + "]"
+            }.joinToString("\n")
         val prompt = """
-            You are testing a form in an app the user explicitly armed.
-            Visible screen text:
+            You are assisting with an explicitly authorised test form in the app the user armed.
+            Text extracted locally from the current screenshot (OCR):
+            ${visualLines.take(80).joinToString("\n")}
+            Accessibility text:
             ${texts.takeLast(35).joinToString("\n")}
             Main question: $question
             Saved test notes (only facts explicitly entered by the user):
@@ -126,13 +190,14 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             {"kind":"text|choice|next|unknown","target":0,"answer":"","confidence":0.0,"memoryKey":"","memoryValue":"","reason":""}
             target is the zero-based control index. text fills editable controls. choice selects one matching visible option.
             next clicks a visible Next or Continue button. Use unknown if the answer is missing or uncertain.
+            OCR text is context, not proof of a control. Never click or type unless a matching accessible control exists.
             Use saved notes only when directly relevant. Never invent personal details; use unknown if not saved.
-            Only save reusable synthetic profile facts in memoryKey/memoryValue.
+            Only save reusable facts explicitly approved by the user.
         """.trimIndent()
         recycle(controls)
         busy = true
-        setPanelStatus("READING QUESTION...")
-        SessionBus.post("Detected: " + question)
+        setPanelStatus(if (visualLines.isNotEmpty()) "SCREEN OCR + LOCAL AI..." else "READING ACCESSIBILITY TEXT...")
+        SessionBus.post("Screen read locally. Question: " + question)
         SurveyBrain.ask(prompt) { raw, error ->
             main.post {
                 busy = false
@@ -402,6 +467,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         runCatching { panel?.let { wm?.removeView(it) } }
         runCatching { clickMarker?.let { wm?.removeView(it) } }
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(7309)
+        runCatching { textRecognizer.close() }
         super.onDestroy()
     }
 }
