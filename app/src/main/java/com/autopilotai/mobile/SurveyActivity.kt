@@ -109,7 +109,7 @@ class SurveyActivity : Activity() {
             setBackgroundColor(Color.rgb(13, 13, 13)); addView(logView)
         }, LinearLayout.LayoutParams(-1, dp(150)))
         root.addView(TextView(this).apply {
-            text = "Download once while online; the AI then runs offline. Enable Accessibility, open your test app, and tap ARM in the floating panel. It automatically locks onto that app. Use only test forms you own or are authorised to test. Age 22 is fictional test data."
+            text = "Download once while online; the AI then runs offline. Enable Accessibility, open your test app, and tap ARM in the floating panel. It automatically locks onto that app. Use only test forms you own or are authorised to test. Personal details are left blank unless you enter them yourself."
             textSize = 11f; setTextColor(Color.GRAY); setPadding(0, dp(10), 0, 0)
         })
         setContentView(ScrollView(this).apply { addView(root) })
