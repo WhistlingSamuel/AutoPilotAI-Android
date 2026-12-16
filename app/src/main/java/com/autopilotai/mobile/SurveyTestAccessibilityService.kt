@@ -152,10 +152,12 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     }
 
     // Repeat scans for pages that update without accessibility events.
-    private val scanRunnable = Runnable {
-        if (sessionActive && !guiUnloaded && SurveyTestSettings.enabled(this)) {
-            scanCurrentWindow()
-            main.postDelayed(scanRunnable, 1800L)
+    private val scanRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (sessionActive && !guiUnloaded && SurveyTestSettings.enabled(this@SurveyTestAccessibilityService)) {
+                scanCurrentWindow()
+                main.postDelayed(this, 1800L)
+            }
         }
     }
 
