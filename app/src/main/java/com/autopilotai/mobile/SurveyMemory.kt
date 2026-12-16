@@ -17,7 +17,7 @@ object SurveyMemory {
 
     // Different phrasings map to one stable field, preventing duplicate facts.
     private val aliases = mapOf(
-        "age" to setOf("age", "your age", "how old are you", "years old"),
+        "age" to setOf("age", "your age", "what is your age", "how old are you", "years old"),
         "date_of_birth" to setOf("date of birth", "birth date", "birthday", "dob"),
         "full_name" to setOf("name", "full name", "your name"),
         "first_name" to setOf("first name", "given name"),
@@ -58,8 +58,6 @@ object SurveyMemory {
             val key = canonicalKey(oldKey)
             if (key.isNotBlank() && value.isNotBlank()) profile.put(key, value)
         }
-        // Remove the old demo persona if upgrading an earlier test build.
-        if (profile.optString("age") == "22") profile.remove("age")
         profile.remove("persona")
         if (profile.toString() != original.toString()) {
             prefs.edit().putString(DATA, profile.toString()).commit()
@@ -90,6 +88,19 @@ object SurveyMemory {
         // Replace the existing canonical fact instead of creating a synonym duplicate.
         profile.put(canonical, cleanedValue)
         return write(context, profile)
+    }
+
+    fun keyForQuestion(question: String): String {
+        val q = question.lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .trim()
+        for ((canonical, variants) in aliases) {
+            if (variants.any { variant ->
+                val v = variant.lowercase(Locale.ROOT)
+                q == v || q.contains(v)
+            }) return canonical
+        }
+        return ""
     }
 
     @Synchronized
