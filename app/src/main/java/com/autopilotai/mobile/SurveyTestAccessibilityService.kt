@@ -43,7 +43,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     private var bubble: TextView? = null
     private var panel: LinearLayout? = null
     private var panelStatus: TextView? = null
-    private var ocrPreview: TextView? = null
+    private var outputView: TextView? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var expanded = false
     private var guiUnloaded = false
@@ -151,7 +151,13 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         }
     }
 
-    private val scanRunnable = Runnable { scanCurrentWindow() }
+    // Repeat scans for pages that update without accessibility events.
+    private val scanRunnable = Runnable {
+        if (sessionActive && !guiUnloaded && SurveyTestSettings.enabled(this)) {
+            scanCurrentWindow()
+            main.postDelayed(scanRunnable, 1800L)
+        }
+    }
 
     private fun scanCurrentWindow() {
         if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this) || busy) return
@@ -236,86 +242,102 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     }
 
     private fun processScannedScreen(ocrText: String) {
-        setOcrPreview(ocrText)
         if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this) || busy) return
-        val root = rootInActiveWindow ?: run {
-            setPanelStatus("NO ACCESSIBILITY WINDOW")
-            return
-        }
+        val root = rootInActiveWindow ?: return
         if (root.packageName?.toString() != SurveyTestSettings.allowedPackage(this)) return
-        val texts = mutableListOf<String>()
+
+        val accessibilityTexts = mutableListOf<String>()
         val controls = mutableListOf<Control>()
-        collect(root, texts, controls, 0)
-        val visualLines = ocrText.lines().map { it.trim() }.filter { it.isNotBlank() }
-        visualLines.forEach { if (!texts.contains(it)) texts.add(it) }
-        val question = findQuestion(texts)
-        val buttonSummary = controls.filter { it.clickable || it.checkable }
-            .map { it.label }.filter { it.isNotBlank() }.distinct().take(12)
-        if (buttonSummary.isNotEmpty()) {
-            val summary = "BUTTONS DETECTED: " + buttonSummary.joinToString(" | ")
-            setPanelStatus(summary.take(90))
-            SessionBus.post(summary)
-        }
-        if (controls.isEmpty() && texts.isEmpty()) {
-            setPanelStatus("NO TEXT OR CONTROLS FOUND")
-            SessionBus.post("No readable screen text or accessible controls were found.")
-            recycle(controls)
-            return
-        }
-        if (question.isBlank()) {
-            setPanelStatus(if (controls.isEmpty()) "OCR FOUND NO QUESTION" else "BUTTONS FOUND — NO QUESTION TEXT")
-            recycle(controls)
-            return
-        }
-        val stamp = fingerprint(question, controls)
-        if (stamp == lastFingerprint) { recycle(controls); return }
-        lastFingerprint = stamp
-        val visibleControls = if (controls.isEmpty()) "No accessibility controls exposed. Do not invent coordinates or click OCR text." else
-            controls.mapIndexed { i, c ->
-                "$i: label=${c.label}, class=${c.className}, bounds=${c.bounds}, editable=${c.editable}, checkable=${c.checkable}, clickable=${c.clickable}, scrollable=${c.scrollable}"
-            }.joinToString("\n")
-        val prompt = """
-            You are assisting with an explicitly authorised test form in the app the user armed.
-            Text extracted locally from the current screenshot (OCR):
-            ${visualLines.take(150).joinToString("\n")}
-            Accessibility text:
-            ${texts.takeLast(100).joinToString("\n")}
-            Main question: $question
-            Saved test notes (only facts explicitly entered by the user):
-            ${SurveyMemory.asPromptText(this)}
-            Controls:
-            $visibleControls
-            Return one JSON object only:
-            {"kind":"text|choice|click|scroll|next|unknown","target":0,"answer":"","direction":"forward","confidence":0.0,"memoryKey":"","memoryValue":"","reason":""}
-            target is the zero-based control index. text fills an editable control; choice selects a matching option;
-            click opens a visible control such as a date field; scroll scrolls a scrollable container in direction forward/backward;
-            next clicks a visible Next or Continue button. Re-scan after each action. Use unknown when information is missing or uncertain.
-            Treat the OCR as the full page text, and identify every visible question before choosing an action.
-            Never invent a control, coordinate, personal fact, or answer. Do not submit real paid/reward surveys or misrepresent identity.
-            OCR text is context, not proof of a control. Never click or type unless a matching accessible control exists.
-            Use saved notes only when directly relevant. Never invent personal details; use unknown if not saved.
-            Only save reusable facts explicitly approved by the user.
-        """.trimIndent()
+        collect(root, accessibilityTexts, controls, 0)
         recycle(controls)
+
+        // Use accessibility text when Android does not provide a screenshot.
+        val ocrLines = ocrText.lines()
+            .map { it.substringBefore(" @ ").removePrefix("OCR_BOX:").trim() }
+            .filter { it.isNotBlank() }
+        val lines = (ocrLines + accessibilityTexts)
+            .map { it.replace(Regex("\\s+"), " ").trim() }
+            .filter { it.length in 2..500 }
+            .distinct()
+        if (lines.isEmpty()) {
+            setPanelStatus("NO READABLE TEXT")
+            setOutput("No text could be read from this screen. Try scrolling or check whether the app exposes text to Android Accessibility.")
+            return
+        }
+        val pageText = lines.joinToString("\n")
+        val stamp = MessageDigest.getInstance("SHA-256").digest(pageText.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        if (stamp == lastFingerprint) return
+        lastFingerprint = stamp
+
         busy = true
-        setPanelStatus(if (visualLines.isNotEmpty()) "SCREEN OCR + LOCAL AI..." else "READING ACCESSIBILITY TEXT...")
-        SessionBus.post("Screen read locally. Question: " + question)
+        setPanelStatus(if (ocrLines.isNotEmpty()) "EXTRACTING QUESTIONS..." else "SCREENSHOT UNAVAILABLE — ACCESSIBILITY TEXT MODE")
+        val prompt = """
+            Extract every actual question or form field prompt from this screen for the user's own app
+            or an authorised test. A question may not have a question mark. Include clear field labels
+            such as Age only when they request an answer. Do not list page titles, instructions,
+            navigation labels, buttons, or answer choices as questions. Keep original wording and
+            attach visible choices to the correct question.
+            Suggest an answer only when supported by saved profile facts or reliable general knowledge.
+            Never invent personal facts. If a personal fact is not saved, leave suggestedAnswer empty.
+            Do not fill, click, submit, or claim to have changed anything.
+            Return ONLY JSON:
+            {"questions":[{"question":"","type":"personal|general|choice|unknown","choices":[],"suggestedAnswer":"","source":"profile|knowledge|unknown","confidence":0.0}],"notes":""}
+            Saved profile:
+            ${SurveyMemory.asPromptText(this)}
+            Screen text:
+            ${lines.take(180).joinToString("\n")}
+        """.trimIndent()
+
         SurveyBrain.ask(prompt) { raw, error ->
             main.post {
                 busy = false
-                if (!sessionActive || guiUnloaded) return@post
+                if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this)) return@post
                 if (error != null) {
                     setPanelStatus("LOCAL AI ERROR")
-                    SessionBus.post("LOCAL AI ERROR: " + error)
-                    return@post
+                    setOutput("Question extraction failed: " + error + "\n\nThe screen text was detected, but the local model did not return an answer.")
+                } else {
+                    val result = parseQuestionOutput(raw.orEmpty())
+                    if (result.isBlank()) {
+                        setPanelStatus("NO QUESTIONS EXTRACTED")
+                        setOutput("The screen was read, but no clear questions were extracted.\n\nRecognised text:\n" + lines.take(70).joinToString("\n"))
+                    } else {
+                        setPanelStatus("QUESTIONS EXTRACTED")
+                        setOutput(result)
+                    }
                 }
-                val decision = parseDecision(raw.orEmpty())
-                if (decision == null) {
-                    setPanelStatus("AI RESPONSE NOT UNDERSTOOD")
-                    SessionBus.post("AI response could not be parsed; nothing changed.")
-                } else applyDecision(decision, stamp)
             }
         }
+    }
+
+    private fun parseQuestionOutput(raw: String): String {
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        if (start < 0 || end <= start) return ""
+        val json = runCatching { JSONObject(raw.substring(start, end + 1)) }.getOrNull() ?: return ""
+        val questions = json.optJSONArray("questions") ?: return ""
+        val out = StringBuilder("EXTRACTED QUESTIONS\n")
+        var count = 0
+        for (i in 0 until questions.length()) {
+            val item = questions.optJSONObject(i) ?: continue
+            val question = item.optString("question").trim()
+            if (question.isBlank()) continue
+            count++
+            out.append("\n").append(count).append(". ").append(question)
+            val choices = item.optJSONArray("choices")
+            if (choices != null && choices.length() > 0) {
+                val labels = (0 until choices.length()).map { choices.optString(it) }.filter { it.isNotBlank() }
+                if (labels.isNotEmpty()) out.append("\n   Choices: ").append(labels.joinToString(" / "))
+            }
+            val answer = item.optString("suggestedAnswer").trim()
+            val source = item.optString("source", "unknown")
+            if (answer.isNotBlank() && source != "unknown") out.append("\n   Suggested answer: ").append(answer)
+            else out.append("\n   Suggested answer: Not in saved memory / not confidently known")
+            out.append("\n")
+        }
+        val notes = json.optString("notes").trim()
+        if (notes.isNotBlank()) out.append("\nNotes: ").append(notes)
+        return if (count == 0) "" else out.toString().trim()
     }
 
     private fun findQuestion(texts: List<String>): String {
@@ -491,76 +513,94 @@ class SurveyTestAccessibilityService : AccessibilityService() {
 
     private fun createFloatingControls() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
-        val b = TextView(this).apply {
-            text = "ST"; textSize = 15f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
-            setBackgroundColor(Color.rgb(45, 45, 45)); elevation = dp(8).toFloat()
-            setOnClickListener { togglePanel() }
-        }
-        bubble = b
-        val bp = WindowManager.LayoutParams(dp(48), dp(48), WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT)
-        bp.gravity = Gravity.TOP or Gravity.END; bp.x = dp(10); bp.y = dp(180)
-        runCatching { wm?.addView(b, bp) }
-
         val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(8), dp(8), dp(8))
-            setBackgroundColor(Color.rgb(27, 27, 27)); elevation = dp(10).toFloat()
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(24, 24, 24))
+                setStroke(dp(1), Color.rgb(78, 78, 78))
+                cornerRadius = dp(12).toFloat()
+            }
+            elevation = dp(12).toFloat()
         }
-        box.addView(TextView(this).apply {
-            text = "SURVEY AGENT  •  DRAG"; textSize = 12f; setTextColor(Color.WHITE)
-            setPadding(dp(8), dp(10), dp(8), dp(10)); setBackgroundColor(Color.rgb(68, 68, 68))
-            setOnTouchListener { _, e -> dragPanel(e) }
-        })
+        val header = TextView(this).apply {
+            text = "AUTOPILOT AI  •  DRAG"
+            textSize = 12f
+            gravity = Gravity.CENTER_VERTICAL
+            setTextColor(Color.WHITE)
+            setPadding(dp(9), dp(10), dp(9), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(43, 43, 43))
+                cornerRadius = dp(7).toFloat()
+            }
+            setOnTouchListener { _, event -> dragPanel(event) }
+        }
+        box.addView(header, LinearLayout.LayoutParams(-1, dp(38)))
         panelStatus = TextView(this).apply {
-            text = "OFF — tap ARM"; textSize = 11f; setTextColor(Color.rgb(150, 210, 160))
-            setPadding(dp(5), dp(8), dp(5), dp(8))
+            text = "STOPPED"
+            textSize = 10f
+            setTextColor(Color.LTGRAY)
+            setPadding(dp(3), dp(9), dp(3), dp(7))
         }
         box.addView(panelStatus)
-        val preview = TextView(this).apply {
-            text = "Recognised screen text will appear here after scanning."
-            textSize = 10f
-            setTextColor(Color.rgb(220, 220, 220))
-            setPadding(dp(7), dp(6), dp(7), dp(6))
+        val output = TextView(this).apply {
+            text = "Press START to extract questions from the current screen."
+            textSize = 12f
+            setTextColor(Color.rgb(235, 235, 235))
+            setPadding(dp(9), dp(9), dp(9), dp(9))
             setTextIsSelectable(true)
         }
-        ocrPreview = preview
-        val previewScroll = ScrollView(this).apply {
+        outputView = output
+        val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = true
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            addView(preview, ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(13, 13, 13))
+                cornerRadius = dp(7).toFloat()
+            }
+            addView(output, ViewGroup.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        box.addView(previewScroll, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(112)
-        ))
-        box.addView(makeButton("ARM / START") {
+        box.addView(scroll, LinearLayout.LayoutParams(-1, dp(190)))
+        box.addView(makeButton("START") {
             if (!SurveyBrain.isReady()) {
-                setPanelStatus("DOWNLOAD AI IN MAIN APP FIRST")
-                SessionBus.post("Cannot start: local AI is not loaded.")
+                setPanelStatus("LOAD OFFLINE AI IN MAIN APP FIRST")
+                setOutput("The local AI model is not loaded. Open the main app and load the offline model first.")
             } else {
-                SurveyTestSettings.clearTarget(this); SurveyTestSettings.setEnabled(this, true)
-                lastFingerprint = ""; setPanelStatus("ARMED — OPEN TEST APP")
-                SessionBus.post("Armed. The next app you open is selected automatically.")
+                SurveyTestSettings.clearTarget(this)
+                SurveyTestSettings.setEnabled(this, true)
+                lastFingerprint = ""
+                main.removeCallbacks(scanRunnable)
+                setPanelStatus("STARTED — OPEN YOUR TEST APP")
+                setOutput("Waiting for the app you want to inspect. The first app opened after START will be selected.")
+                SessionBus.post("Started continuous question scanning.")
+                main.post(scanRunnable)
             }
         })
-        box.addView(makeButton("SCAN NOW") {
-            if (SurveyTestSettings.enabled(this)) scanCurrentWindow()
-            else setPanelStatus("TAP ARM FIRST")
+        box.addView(makeButton("STOP") {
+            SurveyTestSettings.setEnabled(this, false)
+            SurveyTestSettings.clearTarget(this)
+            lastFingerprint = ""
+            busy = false
+            main.removeCallbacks(scanRunnable)
+            setPanelStatus("STOPPED")
+            setOutput("Scanning paused. Press START to scan again. Saved memory is unchanged.")
+            SessionBus.post("Scanning stopped by the user.")
         })
-        box.addView(makeButton("PAUSE") {
-            SurveyTestSettings.setEnabled(this, false); SurveyTestSettings.clearTarget(this)
-            lastFingerprint = ""; setPanelStatus("PAUSED"); SessionBus.post("Automation paused.")
-        })
-        box.addView(makeButton("HIDE PANEL") { togglePanel() })
         box.addView(makeButton("FORCE STOP") { unloadGui() })
         panel = box
-        panelParams = WindowManager.LayoutParams(dp(238), WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.END; x = dp(10); y = dp(235) }
+        panelParams = WindowManager.LayoutParams(
+            dp(270), WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.END
+            x = dp(10)
+            y = dp(110)
+        }
+        runCatching { wm?.addView(box, panelParams) }
+        expanded = true
     }
-
 
     // Closing is deliberately different from HIDE PANEL:
     // it disarms automation, cancels queued scans, unloads the local model,
@@ -660,11 +700,8 @@ class SurveyTestAccessibilityService : AccessibilityService() {
 
     private fun setPanelStatus(value: String) { main.post { panelStatus?.text = value } }
 
-    private fun setOcrPreview(value: String) {
-        val display = value.trim().ifBlank { "No screenshot text recognised. Accessibility text may still be available." }
-        main.post {
-            ocrPreview?.text = display.take(12000)
-        }
+    private fun setOutput(value: String) {
+        main.post { outputView?.text = value.take(16000) }
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
