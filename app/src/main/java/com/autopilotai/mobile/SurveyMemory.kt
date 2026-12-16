@@ -91,7 +91,10 @@ object SurveyMemory {
             .trim()
         return aliases.entries
             .flatMap { (canonical, variants) -> variants.map { variant -> canonical to variant.lowercase(Locale.ROOT) } }
-            .filter { (_, variant) -> q == variant || q.contains(variant) }
+            .filter { (_, variant) ->
+                q == variant || q.startsWith("$variant ") ||
+                    q.endsWith(" $variant") || q.contains(" $variant ")
+            }
             .maxByOrNull { (_, variant) -> variant.length }
             ?.first.orEmpty()
     }
