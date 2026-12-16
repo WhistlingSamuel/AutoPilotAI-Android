@@ -28,7 +28,7 @@ class SurveyActivity : Activity() {
             if (::logView.isInitialized) {
                 logView.text = (logView.text.toString() + "\n" + line).lines().takeLast(45).joinToString("\n")
             }
-            if (::memoryStatus.isInitialized && line.contains("profile fact", true) || line.contains("memory learned", true)) {
+            if (::memoryStatus.isInitialized && (line.contains("profile fact", true) || line.contains("memory learned", true))) {
                 updateMemoryStatus()
             }
         }
