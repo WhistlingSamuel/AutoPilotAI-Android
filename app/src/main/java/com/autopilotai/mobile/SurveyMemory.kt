@@ -18,17 +18,12 @@ object SurveyMemory {
     // Different phrasings map to one stable field, preventing duplicate facts.
     private val aliases = mapOf(
         "age" to setOf("age", "your age", "what is your age", "how old are you", "years old"),
-        "date_of_birth" to setOf("date of birth", "birth date", "birthday", "dob"),
-        "full_name" to setOf("name", "full name", "your name"),
-        "first_name" to setOf("first name", "given name"),
-        "last_name" to setOf("last name", "surname", "family name"),
         "country" to setOf("country", "where do you live", "country of residence"),
         "city" to setOf("city", "town", "which city"),
-        "postcode" to setOf("postcode", "postal code", "zip code", "zip"),
-        "email" to setOf("email", "email address"),
-        "phone" to setOf("phone", "phone number", "mobile number", "telephone"),
         "occupation" to setOf("occupation", "job", "work", "profession"),
-        "education" to setOf("education", "education level", "qualification")
+        "education" to setOf("education", "education level", "qualification"),
+        "interests" to setOf("interests", "hobbies", "what do you enjoy"),
+        "favourite_subject" to setOf("favourite subject", "favorite subject", "best subject")
     )
 
     private fun canonicalKey(raw: String): String {
@@ -94,13 +89,11 @@ object SurveyMemory {
         val q = question.lowercase(Locale.ROOT)
             .replace(Regex("[^a-z0-9]+"), " ")
             .trim()
-        for ((canonical, variants) in aliases) {
-            if (variants.any { variant ->
-                val v = variant.lowercase(Locale.ROOT)
-                q == v || q.contains(v)
-            }) return canonical
-        }
-        return ""
+        return aliases.entries
+            .flatMap { (canonical, variants) -> variants.map { variant -> canonical to variant.lowercase(Locale.ROOT) } }
+            .filter { (_, variant) -> q == variant || q.contains(variant) }
+            .maxByOrNull { (_, variant) -> variant.length }
+            ?.first.orEmpty()
     }
 
     @Synchronized
