@@ -66,7 +66,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this) || busy) return
+        if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this)) return
         val pkg = event?.packageName?.toString().orEmpty()
         if (pkg.isBlank() || pkg == packageName || isSystemPackage(pkg)) return
         var target = SurveyTestSettings.allowedPackage(this)
@@ -81,6 +81,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
             rememberManualProfileEntry(event)
         }
+        if (busy) return
         val now = System.currentTimeMillis()
         if (now - lastScanAt < 850L) return
         lastScanAt = now
