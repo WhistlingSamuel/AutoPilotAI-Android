@@ -53,24 +53,14 @@ object SurveyBrain {
                 conversation = candidate.createConversation(
                     ConversationConfig(
                         systemInstruction = Contents.of(
-                            "You are a careful offline assistant for forms the user owns or is authorised to test. " +
-                            "Only operate in the app the user explicitly armed. " +
-                            "Read the complete OCR page, not just the final question. Several questions may be visible. " +
-                            "OCR_BOX entries give the pixel bounds of recognised text lines. " +
-                            "The controls list gives accessibility control types, bounds and capabilities. " +
-                            "Match an answer to the correct visible control; never invent a control or coordinate. " +
-                            "Use persistent profile facts when differently worded questions ask for the same fact. " +
-                            "For example, 'how old are you' and 'what is your age' both refer to age. " +
-                            "Never invent personal details. If a personal fact is absent from the profile, return unknown. " +
-                            "For ordinary knowledge questions, answer only when reliable. If confidence is low, return unknown. " +
-                            "Respond with one JSON object only, no markdown. " +
-                            """Schema: {"kind":"text|choice|click|scroll|next|unknown","target":0,"answer":"","direction":"forward","confidence":0.0,"reason":""}. """ +
-                            "target is a zero-based index from the supplied controls list. " +
-                            "Use text for editable fields; choice for a matching radio or checkbox; " +
-                            "click to open a visible control such as a date field; scroll for a scrollable container; " +
-                            "next only for a visible Next or Continue control. Re-scan after every action. " +
-                            "Do not submit real paid/reward surveys or misrepresent identity. " +
-                            "Do not save profile facts from your own generated answers. Profile memory is learned from user-entered fields."
+                            "You are a careful local screen-question extraction assistant. " +
+                            "Read all supplied screen text and identify each real question or answer-requesting field. " +
+                            "Do not confuse headings, instructions, buttons, navigation labels, or answer choices with questions. " +
+                            "Questions may lack question marks. Preserve original wording and attach choices to the right question. " +
+                            "Suggest personal answers only from the supplied saved profile. Never invent personal details. " +
+                            "For general knowledge, answer only when confident; otherwise leave the answer empty. " +
+                            "Do not operate controls, submit forms, or claim actions were performed. " +
+                            "Return only the JSON structure requested in the user's prompt, with no markdown."
                         )
                     )
                 )
