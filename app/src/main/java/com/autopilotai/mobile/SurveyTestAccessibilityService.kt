@@ -24,6 +24,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -41,6 +42,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     private var bubble: TextView? = null
     private var panel: LinearLayout? = null
     private var panelStatus: TextView? = null
+    private var ocrPreview: TextView? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var expanded = false
     private var guiUnloaded = false
@@ -69,7 +71,8 @@ class SurveyTestAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this)) return
-        val pkg = event?.packageName?.toString().orEmpty()
+        val actualEvent = event ?: return
+        val pkg = actualEvent.packageName?.toString().orEmpty()
         if (pkg.isBlank() || pkg == packageName || isSystemPackage(pkg)) return
         var target = SurveyTestSettings.allowedPackage(this)
         if (target.isBlank()) {
@@ -80,8 +83,8 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             SessionBus.post("Automatically selected test app: " + pkg)
         }
         if (pkg != target) return
-        if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
-            rememberManualProfileEntry(event)
+        if (actualEvent.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
+            rememberManualProfileEntry(actualEvent)
         }
         if (busy) return
         val now = System.currentTimeMillis()
@@ -232,6 +235,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     }
 
     private fun processScannedScreen(ocrText: String) {
+        setOcrPreview(ocrText)
         if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this) || busy) return
         val root = rootInActiveWindow ?: run {
             setPanelStatus("NO ACCESSIBILITY WINDOW")
@@ -511,6 +515,25 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             setPadding(dp(5), dp(8), dp(5), dp(8))
         }
         box.addView(panelStatus)
+        val preview = TextView(this).apply {
+            text = "Recognised screen text will appear here after scanning."
+            textSize = 10f
+            setTextColor(Color.rgb(220, 220, 220))
+            setPadding(dp(7), dp(6), dp(7), dp(6))
+            setTextIsSelectable(true)
+        }
+        ocrPreview = preview
+        val previewScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(preview, ScrollView.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        box.addView(previewScroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(112)
+        ))
         box.addView(makeButton("ARM / START") {
             if (!SurveyBrain.isReady()) {
                 setPanelStatus("DOWNLOAD AI IN MAIN APP FIRST")
@@ -635,6 +658,14 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     }
 
     private fun setPanelStatus(value: String) { main.post { panelStatus?.text = value } }
+
+    private fun setOcrPreview(value: String) {
+        val display = value.trim().ifBlank { "No screenshot text recognised. Accessibility text may still be available." }
+        main.post {
+            ocrPreview?.text = display.take(12000)
+        }
+    }
+
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     private fun showNotification() {
