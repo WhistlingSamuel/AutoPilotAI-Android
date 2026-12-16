@@ -44,7 +44,16 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     @Volatile private var sessionActive = false
     private var clickMarker: View? = null
     private val textRecognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
-    data class Control(val node: AccessibilityNodeInfo, val label: String, val editable: Boolean, val checkable: Boolean, val clickable: Boolean)
+    data class Control(
+        val node: AccessibilityNodeInfo,
+        val label: String,
+        val editable: Boolean,
+        val checkable: Boolean,
+        val clickable: Boolean,
+        val scrollable: Boolean,
+        val className: String,
+        val bounds: String
+    )
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -192,9 +201,9 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         val stamp = fingerprint(question, controls)
         if (stamp == lastFingerprint) { recycle(controls); return }
         lastFingerprint = stamp
-        val visibleControls = if (controls.isEmpty()) "No accessible controls exposed." else
+        val visibleControls = if (controls.isEmpty()) "No accessibility controls exposed. Do not invent coordinates or click OCR text." else
             controls.mapIndexed { i, c ->
-                i.toString() + ": " + c.label + " [editable=" + c.editable + ", checkable=" + c.checkable + ", clickable=" + c.clickable + "]"
+                "$i: label=${c.label}, class=${c.className}, bounds=${c.bounds}, editable=${c.editable}, checkable=${c.checkable}, clickable=${c.clickable}, scrollable=${c.scrollable}"
             }.joinToString("\n")
         val prompt = """
             You are assisting with an explicitly authorised test form in the app the user armed.
@@ -208,9 +217,12 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             Controls:
             $visibleControls
             Return one JSON object only:
-            {"kind":"text|choice|next|unknown","target":0,"answer":"","confidence":0.0,"memoryKey":"","memoryValue":"","reason":""}
-            target is the zero-based control index. text fills editable controls. choice selects one matching visible option.
-            next clicks a visible Next or Continue button. Use unknown if the answer is missing or uncertain.
+            {"kind":"text|choice|click|scroll|next|unknown","target":0,"answer":"","direction":"forward","confidence":0.0,"memoryKey":"","memoryValue":"","reason":""}
+            target is the zero-based control index. text fills an editable control; choice selects a matching option;
+            click opens a visible control such as a date field; scroll scrolls a scrollable container in direction forward/backward;
+            next clicks a visible Next or Continue button. Re-scan after each action. Use unknown when information is missing or uncertain.
+            Treat the OCR as the full page text, and identify every visible question before choosing an action.
+            Never invent a control, coordinate, personal fact, or answer. Do not submit real paid/reward surveys or misrepresent identity.
             OCR text is context, not proof of a control. Never click or type unless a matching accessible control exists.
             Use saved notes only when directly relevant. Never invent personal details; use unknown if not saved.
             Only save reusable facts explicitly approved by the user.
@@ -237,13 +249,19 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun findQuestion(texts: List<String>): String =
-        texts.lastOrNull { it.contains("?") && it.length in 5..300 }
-            ?: texts.lastOrNull { it.length in 12..220 }.orEmpty()
+    private fun findQuestion(texts: List<String>): String {
+        val questions = texts.map { it.trim() }
+            .filter { it.contains("?") && it.length in 5..300 }
+            .distinct()
+            .takeLast(10)
+        return if (questions.isNotEmpty()) questions.joinToString("\n") {
+            "QUESTION: " + it
+        } else texts.lastOrNull { it.length in 12..220 }.orEmpty()
+    }
 
     private fun fingerprint(question: String, controls: List<Control>): String {
         val source = question + "|" + controls.joinToString("|") {
-            it.label + ":" + it.editable + ":" + it.checkable + ":" + it.clickable
+            it.label + ":" + it.editable + ":" + it.checkable + ":" + it.clickable + ":" + it.scrollable + ":" + it.bounds
         }
         return MessageDigest.getInstance("SHA-256").digest(source.toByteArray())
             .joinToString("") { "%02x".format(it) }
@@ -254,9 +272,19 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         val label = listOf(node.text?.toString(), node.contentDescription?.toString(), node.hintText?.toString())
             .filterNotNull().map { it.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
         if (label.isNotBlank()) texts.add(label)
-        if (node.isEditable || node.isCheckable || node.isClickable) {
-            controls.add(Control(AccessibilityNodeInfo.obtain(node), label.ifBlank { node.className?.toString().orEmpty() },
-                node.isEditable, node.isCheckable, node.isClickable))
+        if (node.isEditable || node.isCheckable || node.isClickable || node.isScrollable) {
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            controls.add(Control(
+                AccessibilityNodeInfo.obtain(node),
+                label.ifBlank { node.className?.toString().orEmpty() },
+                node.isEditable,
+                node.isCheckable,
+                node.isClickable,
+                node.isScrollable,
+                node.className?.toString().orEmpty(),
+                "${bounds.left},${bounds.top},${bounds.right},${bounds.bottom}"
+            ))
         }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
@@ -308,9 +336,11 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         val indexed = controls.getOrNull(target)
         val c = when (kind) {
             "text" -> indexed?.takeIf { it.editable } ?: controls.firstOrNull { it.editable }
-            "choice" -> controls.firstOrNull {
+            "choice" -> indexed?.takeIf { it.checkable || it.clickable } ?: controls.firstOrNull {
                 it.checkable && answer.isNotBlank() && it.label.contains(answer, ignoreCase = true)
-            } ?: indexed?.takeIf { it.checkable || it.clickable }
+            }
+            "click" -> indexed?.takeIf { it.clickable }
+            "scroll" -> indexed?.takeIf { it.scrollable } ?: controls.firstOrNull { it.scrollable }
             "next" -> controls.firstOrNull {
                 it.clickable && (it.label.contains("next", true) || it.label.contains("continue", true))
             } ?: indexed
@@ -322,7 +352,15 @@ class SurveyTestAccessibilityService : AccessibilityService() {
                     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, answer)
                 })
             } else false
-            "choice" -> if (c != null && (c.checkable || c.clickable)) c.node.performAction(AccessibilityNodeInfo.ACTION_CLICK) else false
+            "choice", "click" -> if (c != null && (c.checkable || c.clickable)) {
+                c.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            } else false
+            "scroll" -> if (c?.scrollable == true) {
+                val direction = d.optString("direction", "forward").lowercase()
+                val action = if (direction == "backward") AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                    else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                c.node.performAction(action)
+            } else false
             "next" -> {
                 val label = c?.label.orEmpty().lowercase()
                 if (c?.clickable == true && (label.contains("next") || label.contains("continue")))
@@ -335,7 +373,10 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         if (acted) {
             setPanelStatus("ANSWERED — SCANNING")
             SessionBus.post("TEST ACTION: " + kind + " | " + reason)
-            if (memoryKey.isNotBlank() && memoryValue.isNotBlank() && confidence >= 0.75) {
+            // Persist only a fact attached to a successfully filled text answer, and only
+            // when the model explicitly marks the same value as reusable profile data.
+            if (kind == "text" && memoryKey.isNotBlank() && memoryValue.isNotBlank() &&
+                memoryValue.trim().equals(answer.trim(), ignoreCase = true) && confidence >= 0.85) {
                 SurveyMemory.put(this, memoryKey, memoryValue)
                 SessionBus.post("Memory learned: " + memoryKey)
             }
@@ -392,7 +433,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             lastFingerprint = ""; setPanelStatus("PAUSED"); SessionBus.post("Automation paused.")
         })
         box.addView(makeButton("HIDE PANEL") { togglePanel() })
-        box.addView(makeButton("CLOSE & STOP") { unloadGui() })
+        box.addView(makeButton("FORCE STOP") { unloadGui() })
         panel = box
         panelParams = WindowManager.LayoutParams(dp(238), WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
