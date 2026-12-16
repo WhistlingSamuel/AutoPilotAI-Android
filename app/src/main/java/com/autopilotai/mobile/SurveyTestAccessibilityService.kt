@@ -1,6 +1,7 @@
 package com.autopilotai.mobile
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -14,6 +15,7 @@ import android.os.Looper
 import android.view.Display
 import android.view.Gravity
 import android.graphics.Rect
+import android.graphics.Path
 import android.graphics.drawable.GradientDrawable
 import android.view.MotionEvent
 import android.view.View
@@ -357,6 +359,43 @@ class SurveyTestAccessibilityService : AccessibilityService() {
 
     private fun recycle(controls: List<Control>) { controls.forEach { runCatching { it.node.recycle() } } }
 
+    // Some custom controls expose bounds but do not implement ACTION_CLICK.
+    // Fall back to a short accessibility gesture at the centre of that exact node.
+    private fun tapControl(node: AccessibilityNodeInfo): Boolean {
+        if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        if (bounds.isEmpty) return false
+        val path = Path().apply {
+            moveTo(bounds.exactCenterX(), bounds.exactCenterY())
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 90L))
+            .build()
+        return runCatching { dispatchGesture(gesture, null, main) }.getOrDefault(false)
+    }
+
+    // Scroll only within the selected, accessibility-exposed scroll container.
+    private fun scrollControl(node: AccessibilityNodeInfo, forward: Boolean): Boolean {
+        val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        if (node.performAction(action)) return true
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        if (bounds.width() < dp(40) || bounds.height() < dp(80)) return false
+        val x = bounds.exactCenterX()
+        val fromY = if (forward) bounds.bottom - dp(35).toFloat() else bounds.top + dp(35).toFloat()
+        val toY = if (forward) bounds.top + dp(35).toFloat() else bounds.bottom - dp(35).toFloat()
+        val path = Path().apply {
+            moveTo(x, fromY)
+            lineTo(x, toY)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 360L))
+            .build()
+        return runCatching { dispatchGesture(gesture, null, main) }.getOrDefault(false)
+    }
+
     private fun parseDecision(raw: String): JSONObject? {
         val start = raw.indexOf('{'); val end = raw.lastIndexOf('}')
         if (start < 0 || end <= start) return null
@@ -416,18 +455,18 @@ class SurveyTestAccessibilityService : AccessibilityService() {
                 })
             } else false
             "choice", "click" -> if (c != null && (c.checkable || c.clickable)) {
-                c.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                tapControl(c.node)
             } else false
             "scroll" -> if (c?.scrollable == true) {
                 val direction = d.optString("direction", "forward").lowercase()
                 val action = if (direction == "backward") AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
                     else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-                c.node.performAction(action)
+                scrollControl(c.node, action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
             } else false
             "next" -> {
                 val label = c?.label.orEmpty().lowercase()
                 if (c?.clickable == true && (label.contains("next") || label.contains("continue")))
-                    c.node.performAction(AccessibilityNodeInfo.ACTION_CLICK) else false
+                    tapControl(c.node) else false
             }
             else -> false
         }
