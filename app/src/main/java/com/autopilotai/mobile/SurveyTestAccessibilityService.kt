@@ -34,6 +34,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     private var busy = false
     private var lastFingerprint = ""
     private var lastScanAt = 0L
+    private var ignoreUserTextUntil = 0L
     private var wm: WindowManager? = null
     private var bubble: TextView? = null
     private var panel: LinearLayout? = null
@@ -77,6 +78,9 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             SessionBus.post("Automatically selected test app: " + pkg)
         }
         if (pkg != target) return
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
+            rememberManualProfileEntry(event)
+        }
         val now = System.currentTimeMillis()
         if (now - lastScanAt < 850L) return
         lastScanAt = now
@@ -88,6 +92,55 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         pkg == "com.android.systemui" || pkg == "com.android.permissioncontroller" ||
         pkg == "com.google.android.permissioncontroller" || pkg == "com.android.launcher3" ||
         pkg.startsWith("com.motorola.launcher")
+
+    // Learn only profile facts the user manually types into a labelled field.
+    // Text set by the agent itself is ignored to avoid treating a model answer as user input.
+    private fun rememberManualProfileEntry(event: AccessibilityEvent) {
+        if (System.currentTimeMillis() < ignoreUserTextUntil) return
+        val source = event.source ?: return
+        try {
+            if (!source.isEditable || source.isPassword) return
+            val value = source.text?.toString()?.trim().orEmpty()
+            if (value.isBlank() || value.length > 120) return
+
+            var current = AccessibilityNodeInfo.obtain(source)
+            var question = ""
+            try {
+                repeat(4) {
+                    val parent = current.parent ?: return@repeat
+                    current.recycle()
+                    current = parent
+                    val nearby = mutableListOf<String>()
+                    collectTextOnly(current, nearby, 0)
+                    question = nearby.firstOrNull { it.contains("?") && it.length in 5..220 }.orEmpty()
+                    if (question.isNotBlank()) return@repeat
+                }
+            } finally {
+                runCatching { current.recycle() }
+            }
+
+            val key = SurveyMemory.keyForQuestion(question)
+            if (key.isNotBlank() && SurveyMemory.put(this, key, value)) {
+                SessionBus.post("Saved user-entered profile fact: " + key)
+            }
+        } catch (_: Exception) {
+            // A transient or recycled accessibility node must never interrupt scanning.
+        } finally {
+            runCatching { source.recycle() }
+        }
+    }
+
+    private fun collectTextOnly(node: AccessibilityNodeInfo, output: MutableList<String>, depth: Int) {
+        if (depth > 8 || !node.isVisibleToUser) return
+        val value = listOf(node.text?.toString(), node.contentDescription?.toString(), node.hintText?.toString())
+            .filterNotNull().map { it.trim() }.firstOrNull { it.isNotBlank() }
+        if (value != null) output.add(value)
+        for (index in 0 until node.childCount) {
+            val child = node.getChild(index) ?: continue
+            collectTextOnly(child, output, depth + 1)
+            child.recycle()
+        }
+    }
 
     private val scanRunnable = Runnable { scanCurrentWindow() }
 
@@ -348,6 +401,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         }
         val acted = when (kind) {
             "text" -> if (c?.editable == true && answer.isNotBlank()) {
+                ignoreUserTextUntil = System.currentTimeMillis() + 1800L
                 c.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, answer)
                 })
