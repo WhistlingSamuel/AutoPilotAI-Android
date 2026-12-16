@@ -394,12 +394,12 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         }
         val indexed = controls.getOrNull(target)
         val c = when (kind) {
-            "text" -> indexed?.takeIf { it.editable } ?: controls.firstOrNull { it.editable }
-            "choice" -> indexed?.takeIf { it.checkable || it.clickable } ?: controls.firstOrNull {
-                it.checkable && answer.isNotBlank() && it.label.contains(answer, ignoreCase = true)
+            "text" -> indexed?.takeIf { it.editable }
+            "choice" -> indexed?.takeIf {
+                it.checkable || (answer.isNotBlank() && it.label.contains(answer, ignoreCase = true))
             }
             "click" -> indexed?.takeIf { it.clickable }
-            "scroll" -> indexed?.takeIf { it.scrollable } ?: controls.firstOrNull { it.scrollable }
+            "scroll" -> indexed?.takeIf { it.scrollable }
             "next" -> controls.firstOrNull {
                 it.clickable && (it.label.contains("next", true) || it.label.contains("continue", true))
             } ?: indexed
