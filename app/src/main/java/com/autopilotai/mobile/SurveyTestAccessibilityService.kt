@@ -36,6 +36,7 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 class SurveyTestAccessibilityService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
     private var busy = false
+    @Volatile private var autoScrollEnabled = false
     private var lastFingerprint = ""
     private var lastScanAt = 0L
     private var ignoreUserTextUntil = 0L
@@ -513,6 +514,42 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun scrollCurrentScreenDown(): Boolean {
+        if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this)) return false
+        val root = rootInActiveWindow ?: return false
+        if (root.packageName?.toString() != SurveyTestSettings.allowedPackage(this)) return false
+        val nodes = mutableListOf<Control>()
+        val texts = mutableListOf<String>()
+        collect(root, texts, nodes, 0)
+        val target = nodes.filter { it.scrollable }.maxByOrNull {
+            val bounds = Rect()
+            it.node.getBoundsInScreen(bounds)
+            bounds.width().toLong() * bounds.height().toLong()
+        }
+        val moved = target?.let { scrollControl(it.node, true) } ?: false
+        recycle(nodes)
+        if (moved) {
+            lastFingerprint = ""
+            setPanelStatus("SCROLLED DOWN — READING NEXT SECTION")
+        } else {
+            setPanelStatus("NO MORE ACCESSIBLE CONTENT BELOW")
+        }
+        return moved
+    }
+
+    private val autoScrollRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (!autoScrollEnabled || !sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this@SurveyTestAccessibilityService)) return
+            if (scrollCurrentScreenDown()) {
+                main.postDelayed(scanRunnable, 550L)
+                main.postDelayed(this, 2200L)
+            } else {
+                autoScrollEnabled = false
+                setPanelStatus("AUTO SCROLL PAUSED — BOTTOM REACHED")
+            }
+        }
+    }
+
     private fun createFloatingControls() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         val box = LinearLayout(this).apply {
@@ -578,7 +615,26 @@ class SurveyTestAccessibilityService : AccessibilityService() {
                 main.post(scanRunnable)
             }
         })
+        box.addView(makeButton("AUTO SCROLL") {
+            autoScrollEnabled = !autoScrollEnabled
+            main.removeCallbacks(autoScrollRunnable)
+            if (autoScrollEnabled) {
+                setPanelStatus("AUTO SCROLL ON")
+                main.post(autoScrollRunnable)
+            } else {
+                setPanelStatus("AUTO SCROLL OFF")
+            }
+        })
+        box.addView(makeButton("SCROLL DOWN") {
+            if (!scrollCurrentScreenDown()) {
+                setOutput("Couldn't find a scrollable area. This app may use a custom scrolling view that Android Accessibility doesn't expose.")
+            } else {
+                main.postDelayed(scanRunnable, 550L)
+            }
+        })
         box.addView(makeButton("STOP") {
+            autoScrollEnabled = false
+            main.removeCallbacks(autoScrollRunnable)
             SurveyTestSettings.setEnabled(this, false)
             SurveyTestSettings.clearTarget(this)
             lastFingerprint = ""
@@ -588,7 +644,11 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             setOutput("Scanning paused. Press START to scan again. Saved memory is unchanged.")
             SessionBus.post("Scanning stopped by the user.")
         })
-        box.addView(makeButton("FORCE STOP") { unloadGui() })
+        box.addView(makeButton("FORCE STOP") {
+            autoScrollEnabled = false
+            main.removeCallbacks(autoScrollRunnable)
+            unloadGui()
+        })
         panel = box
         panelParams = WindowManager.LayoutParams(
             dp(270), WindowManager.LayoutParams.WRAP_CONTENT,
@@ -615,6 +675,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         SurveyTestSettings.clearTarget(this)
         lastFingerprint = ""
         busy = false
+        autoScrollEnabled = false
         main.removeCallbacksAndMessages(null)
 
         runCatching { panel?.let { wm?.removeView(it) } }
@@ -729,6 +790,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         sessionActive = false
         SurveyTestSettings.setEnabled(this, false)
         SurveyTestSettings.clearTarget(this)
+        autoScrollEnabled = false
         main.removeCallbacksAndMessages(null)
         SurveyBrain.unload()
         runCatching { bubble?.let { wm?.removeView(it) } }
