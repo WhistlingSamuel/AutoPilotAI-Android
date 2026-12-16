@@ -64,9 +64,7 @@ object SurveyBrain {
                             "Never invent personal details. If a personal fact is absent from the profile, return unknown. " +
                             "For ordinary knowledge questions, answer only when reliable. If confidence is low, return unknown. " +
                             "Respond with one JSON object only, no markdown. " +
-                            "Schema: {\\"kind\\":\\"text|choice|click|scroll|next|unknown\\"," +
-                            "\\"target\\":0,\\"answer\\":\\"\\",\\"direction\\":\\"forward\\"," +
-                            "\\"confidence\\":0.0,\\"reason\\":\\"\\"}. " +
+                            """Schema: {"kind":"text|choice|click|scroll|next|unknown","target":0,"answer":"","direction":"forward","confidence":0.0,"reason":""}. """ +
                             "target is a zero-based index from the supplied controls list. " +
                             "Use text for editable fields; choice for a matching radio or checkbox; " +
                             "click to open a visible control such as a date field; scroll for a scrollable container; " +
