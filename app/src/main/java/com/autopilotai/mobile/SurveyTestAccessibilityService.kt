@@ -106,14 +106,14 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             var current = AccessibilityNodeInfo.obtain(source)
             var question = ""
             try {
-                repeat(4) {
-                    val parent = current.parent ?: return@repeat
+                for (level in 0 until 4) {
+                    val parent = current.parent ?: break
                     current.recycle()
                     current = parent
                     val nearby = mutableListOf<String>()
                     collectTextOnly(current, nearby, 0)
                     question = nearby.firstOrNull { it.contains("?") && it.length in 5..220 }.orEmpty()
-                    if (question.isNotBlank()) return@repeat
+                    if (question.isNotBlank()) break
                 }
             } finally {
                 runCatching { current.recycle() }
@@ -195,8 +195,14 @@ class SurveyTestAccessibilityService : AccessibilityService() {
 
                 textRecognizer.process(InputImage.fromBitmap(bitmap, 0))
                     .addOnSuccessListener { result ->
+                        val visualLayout = result.textBlocks.flatMap { block ->
+                            block.lines.mapNotNull { line ->
+                                val box = line.boundingBox ?: return@mapNotNull null
+                                "OCR_BOX: ${line.text} @ ${box.left},${box.top},${box.right},${box.bottom}"
+                            }
+                        }
                         runCatching { bitmap.recycle() }
-                        callback(result.text)
+                        callback((listOf(result.text) + visualLayout).joinToString("\n"))
                     }
                     .addOnFailureListener {
                         runCatching { bitmap.recycle() }
@@ -427,13 +433,8 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         if (acted) {
             setPanelStatus("ANSWERED — SCANNING")
             SessionBus.post("TEST ACTION: " + kind + " | " + reason)
-            // Persist only a fact attached to a successfully filled text answer, and only
-            // when the model explicitly marks the same value as reusable profile data.
-            if (kind == "text" && memoryKey.isNotBlank() && memoryValue.isNotBlank() &&
-                memoryValue.trim().equals(answer.trim(), ignoreCase = true) && confidence >= 0.85) {
-                SurveyMemory.put(this, memoryKey, memoryValue)
-                SessionBus.post("Memory learned: " + memoryKey)
-            }
+            // Profile learning is driven by explicit user text-entry events, not
+            // by the model's own generated answers. This prevents guesses becoming facts.
             lastFingerprint = ""
         } else {
             setPanelStatus("NO ACTION")
