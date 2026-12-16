@@ -112,7 +112,9 @@ class SurveyTestAccessibilityService : AccessibilityService() {
                     current = parent
                     val nearby = mutableListOf<String>()
                     collectTextOnly(current, nearby, 0)
-                    question = nearby.firstOrNull { it.contains("?") && it.length in 5..220 }.orEmpty()
+                    question = nearby.firstOrNull {
+                        it.length in 2..220 && SurveyMemory.keyForQuestion(it).isNotBlank()
+                    }.orEmpty()
                     if (question.isNotBlank()) break
                 }
             } finally {
@@ -267,9 +269,9 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         val prompt = """
             You are assisting with an explicitly authorised test form in the app the user armed.
             Text extracted locally from the current screenshot (OCR):
-            ${visualLines.take(80).joinToString("\n")}
+            ${visualLines.take(150).joinToString("\n")}
             Accessibility text:
-            ${texts.takeLast(35).joinToString("\n")}
+            ${texts.takeLast(100).joinToString("\n")}
             Main question: $question
             Saved test notes (only facts explicitly entered by the user):
             ${SurveyMemory.asPromptText(this)}
