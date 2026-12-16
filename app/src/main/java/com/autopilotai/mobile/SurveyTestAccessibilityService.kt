@@ -604,10 +604,9 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         expanded = true
     }
 
-    // Closing is deliberately different from HIDE PANEL:
-    // it disarms automation, cancels queued scans, unloads the local model,
-    // removes every overlay/notification, and disables this AccessibilityService.
-    // HIDE PANEL only collapses the panel and leaves an armed session running.
+    // FORCE STOP disarms automation, cancels queued scans, unloads the local model,
+    // removes the floating panel and notification, and disables this AccessibilityService.
+    // Saved profile memory is stored separately and is never cleared here.
     private fun unloadGui() {
         if (!sessionActive) return
         sessionActive = false
