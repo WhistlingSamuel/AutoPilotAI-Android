@@ -208,7 +208,6 @@ class SurveyTestAccessibilityService : AccessibilityService() {
                 setPanelStatus("SCAN ERROR — RETRYING")
                 setOutput("The scan encountered an unexpected error: ${e.message ?: e.javaClass.simpleName}. The watchdog reset this scan; it is safe to try again.")
                 SessionBus.post("Scan pipeline error: ${e.message ?: e.javaClass.simpleName}")
-                main.postDelayed(scanRunnable, 2500L)
             }
         }
     }
@@ -246,7 +245,6 @@ class SurveyTestAccessibilityService : AccessibilityService() {
                 setPanelStatus("WATCHDOG RESET — RETRYING")
                 setOutput("The $failedPhase stage did not respond in time. I stopped waiting for this scan and reset its state. The same screen will be retried automatically. If local AI itself is stuck, its separate 60-second watchdog will cancel and rebuild the AI conversation.")
                 SessionBus.post("WATCHDOG: timed out during $failedPhase after ${elapsed / 1000}s; scan state reset.")
-                main.postDelayed(scanRunnable, 3000L)
             } else {
                 main.postDelayed(this, WATCHDOG_TICK_MS)
             }
