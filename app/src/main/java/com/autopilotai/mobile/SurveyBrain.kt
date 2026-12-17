@@ -1,27 +1,53 @@
 package com.autopilotai.mobile
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.Message
+import com.google.ai.edge.litertlm.MessageCallback
 import java.io.File
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 object SurveyBrain {
-    // No permanent idle worker thread: it exists only while model work is queued/running.
+    private const val MAX_OUTPUT_TOKENS = 192
+    private const val INFERENCE_TIMEOUT_MS = 60_000L
+
+    // All Engine/Conversation lifecycle operations are serialized on this worker.
     private val worker = ThreadPoolExecutor(
         0, 1, 1L, TimeUnit.SECONDS, LinkedBlockingQueue()
     ).apply { allowCoreThreadTimeOut(true) }
+
+    private val main = Handler(Looper.getMainLooper())
+
     @Volatile private var engine: Engine? = null
     @Volatile private var conversation: Conversation? = null
     @Volatile private var loadedPath: String? = null
+    @Volatile private var inferenceActive = false
 
     fun isReady(): Boolean = conversation != null
+
+    private fun newConversationConfig() = ConversationConfig(
+        systemInstruction = Contents.of(
+            "You are a careful local screen-question extraction assistant. " +
+            "Read all supplied screen text and identify each real question or answer-requesting field. " +
+            "Do not confuse headings, instructions, buttons, navigation labels, or answer choices with questions. " +
+            "Questions may lack question marks. Preserve original wording and attach choices to the right question. " +
+            "Suggest personal answers only from the supplied saved profile. Never invent personal details. " +
+            "For general knowledge, answer only when confident; otherwise leave the answer empty. " +
+            "Do not operate controls, submit forms, or claim actions were performed. " +
+            "Return only the JSON structure requested in the user's prompt, with no markdown."
+        ),
+        maxOutputToken = MAX_OUTPUT_TOKENS
+    )
 
     fun load(context: Context, modelFile: File, callback: (String) -> Unit) {
         worker.execute {
@@ -50,20 +76,7 @@ object SurveyBrain {
                     return@execute
                 }
                 engine = candidate
-                conversation = candidate.createConversation(
-                    ConversationConfig(
-                        systemInstruction = Contents.of(
-                            "You are a careful local screen-question extraction assistant. " +
-                            "Read all supplied screen text and identify each real question or answer-requesting field. " +
-                            "Do not confuse headings, instructions, buttons, navigation labels, or answer choices with questions. " +
-                            "Questions may lack question marks. Preserve original wording and attach choices to the right question. " +
-                            "Suggest personal answers only from the supplied saved profile. Never invent personal details. " +
-                            "For general knowledge, answer only when confident; otherwise leave the answer empty. " +
-                            "Do not operate controls, submit forms, or claim actions were performed. " +
-                            "Return only the JSON structure requested in the user's prompt, with no markdown."
-                        )
-                    )
-                )
+                conversation = candidate.createConversation(newConversationConfig())
                 loadedPath = modelFile.absolutePath
                 callback("Local model loaded and ready (CPU).")
             } catch (e: Exception) {
@@ -72,14 +85,10 @@ object SurveyBrain {
         }
     }
 
-    // Close the conversation and native engine after any current inference finishes.
-    // The executor stays reusable, but its worker thread times out when idle.
-    fun unload() {
-        runCatching {
-            worker.execute { closeModel() }
-        }
-    }
-
+    /**
+     * Uses LiteRT-LM's asynchronous callback API so the app can monitor progress.
+     * A watchdog cancels a generation that never reaches a terminal callback.
+     */
     fun ask(prompt: String, callback: (String?, String?) -> Unit) {
         worker.execute {
             val active = conversation
@@ -87,13 +96,87 @@ object SurveyBrain {
                 callback(null, "Load a .litertlm model first.")
                 return@execute
             }
+
+            val completed = AtomicBoolean(false)
+            val response = StringBuilder()
+            var timeoutTask: Runnable? = null
+
+            fun finish(raw: String?, error: String?) {
+                if (!completed.compareAndSet(false, true)) return
+                timeoutTask?.let(main::removeCallbacks)
+                inferenceActive = false
+                callback(raw, error)
+            }
+
+            timeoutTask = Runnable {
+                // This is queued on the same owner thread as all native lifecycle calls.
+                worker.execute {
+                    if (completed.get()) return@execute
+                    SessionBus.post("WATCHDOG: local AI inference exceeded 60 seconds; cancelling and rebuilding its conversation.")
+                    runCatching { active.cancelProcess() }
+                    val resetError = resetConversation(active)
+                    val message = if (resetError == null) {
+                        "Local AI timed out after 60 seconds. The stuck generation was cancelled and its conversation was reset. Press START to retry."
+                    } else {
+                        "Local AI timed out and the conversation reset failed: $resetError. Reload the offline model from the main app."
+                    }
+                    finish(null, message)
+                }
+            }
+            main.postDelayed(timeoutTask!!, INFERENCE_TIMEOUT_MS)
+
             try {
-                // Use the LiteRT-LM API form already verified by the earlier build.
-                val response = active.sendMessage(prompt, maxOutputToken = 192).toString()
-                SessionBus.post("Local AI inference completed; response received (${response.length} characters).")
-                callback(response, null)
+                inferenceActive = true
+                active.sendMessageAsync(prompt, object : MessageCallback {
+                    override fun onMessage(message: Message) {
+                        val chunk = message.toString()
+                        if (chunk.isNotBlank()) synchronized(response) { response.append(chunk) }
+                    }
+
+                    override fun onDone() {
+                        val result = synchronized(response) { response.toString() }
+                        SessionBus.post("Local AI inference completed; response received (${result.length} characters).")
+                        finish(result, null)
+                    }
+
+                    override fun onError(throwable: Throwable) {
+                        val error = throwable.message ?: throwable.javaClass.simpleName
+                        // A failed/cancelled turn may leave conversation history incomplete.
+                        worker.execute { resetConversation(active) }
+                        finish(null, error)
+                    }
+                })
             } catch (e: Exception) {
-                callback(null, e.message ?: e.javaClass.simpleName)
+                val error = e.message ?: e.javaClass.simpleName
+                resetConversation(active)
+                finish(null, error)
+            }
+        }
+    }
+
+    // Recreate a conversation after cancellation/error; the engine and model stay loaded.
+    // Returns null when the replacement was created successfully.
+    private fun resetConversation(previous: Conversation): String? {
+        if (conversation !== previous) return null
+        runCatching { previous.close() }
+        conversation = null
+        return try {
+            val currentEngine = engine ?: return "Engine is no longer loaded."
+            conversation = currentEngine.createConversation(newConversationConfig())
+            null
+        } catch (e: Exception) {
+            loadedPath = null
+            e.message ?: e.javaClass.simpleName
+        }
+    }
+
+    // FORCE STOP and service destruction cancel an active native generation before closing.
+    fun unload() {
+        runCatching {
+            worker.execute {
+                val active = conversation
+                if (active != null && inferenceActive) runCatching { active.cancelProcess() }
+                closeModel()
             }
         }
     }
@@ -104,5 +187,6 @@ object SurveyBrain {
         runCatching { engine?.close() }
         engine = null
         loadedPath = null
+        inferenceActive = false
     }
 }
