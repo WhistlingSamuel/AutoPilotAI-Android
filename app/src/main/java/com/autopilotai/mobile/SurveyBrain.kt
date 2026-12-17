@@ -88,7 +88,7 @@ object SurveyBrain {
                 return@execute
             }
             try {
-                callback(active.sendMessage(prompt).toString(), null)
+                // Bound output length so the small on-device model cannot generate indefinitely.\n                val response = active.sendMessage(prompt, maxOutputToken = 192)\n                callback(response.text, null)
             } catch (e: Exception) {
                 callback(null, e.message ?: e.javaClass.simpleName)
             }
