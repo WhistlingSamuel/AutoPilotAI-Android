@@ -244,6 +244,39 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         }.onFailure { callback("") }
     }
 
+    private fun controlsForPrompt(root: AccessibilityNodeInfo): String {
+        val controls = mutableListOf<Control>()
+        val texts = mutableListOf<String>()
+        collect(root, texts, controls, 0)
+        val result = controls.take(80).joinToString("\n") {
+            "label=${it.label}; editable=${it.editable}; checkable=${it.checkable}; clickable=${it.clickable}; bounds=${it.bounds}; class=${it.className}"
+        }
+        recycle(controls)
+        return result.ifBlank { "No accessible controls found." }
+    }
+
+    private fun findForegroundAppPackage(): String {
+        val own = packageName
+        val candidates = windows.orEmpty()
+            .filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+            .mapNotNull { window ->
+                val root = window.root ?: return@mapNotNull null
+                try {
+                    val pkg = root.packageName?.toString().orEmpty()
+                    if (pkg.isBlank() || pkg == own || isSystemPackage(pkg)) null else pkg
+                } finally {
+                    root.recycle()
+                }
+            }
+        if (candidates.isNotEmpty()) return candidates.first()
+        val root = rootInActiveWindow ?: return ""
+        return try {
+            root.packageName?.toString().orEmpty().takeUnless { it == own || isSystemPackage(it) }.orEmpty()
+        } finally {
+            root.recycle()
+        }
+    }
+
     private fun processScannedScreen(ocrText: String) {
         if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this) || busy) return
         val root = rootInActiveWindow ?: return
@@ -274,7 +307,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         lastFingerprint = stamp
 
         busy = true
-        setPanelStatus(if (ocrLines.isNotEmpty()) "EXTRACTING QUESTIONS..." else "SCREENSHOT UNAVAILABLE — ACCESSIBILITY TEXT MODE")
+        setPanelStatus(if (ocrLines.isNotEmpty()) "READING SCREEN…" else "READING ACCESSIBILITY TEXT…")
         val prompt = """
             Extract every actual question or form field prompt from this screen for the user's own app
             or an authorised test. A question may not have a question mark. Include clear field labels
@@ -283,11 +316,16 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             attach visible choices to the correct question.
             Suggest an answer only when supported by saved profile facts or reliable general knowledge.
             Never invent personal facts. If a personal fact is not saved, leave suggestedAnswer empty.
-            Do not fill, click, submit, or claim to have changed anything.
+            Also inspect the supplied control descriptions. For each question, identify the best matching
+            visible editable field by its label, hint, nearby text, and bounds. Report the field label and
+            bounds as fieldTarget; if no matching field exists use an empty string. Do not guess a match.
+            Do not click, type into, or submit controls.
             Return ONLY JSON:
-            {"questions":[{"question":"","type":"personal|general|choice|unknown","choices":[],"suggestedAnswer":"","source":"profile|knowledge|unknown","confidence":0.0}],"notes":""}
+            {"questions":[{"question":"","type":"personal|general|choice|unknown","choices":[],"suggestedAnswer":"","source":"profile|knowledge|unknown","confidence":0.0,"fieldTarget":""}],"notes":""}
             Saved profile:
             ${SurveyMemory.asPromptText(this)}
+            Visible controls:
+            ${controlsForPrompt(root)}
             Screen text:
             ${lines.take(180).joinToString("\n")}
         """.trimIndent()
@@ -332,6 +370,9 @@ class SurveyTestAccessibilityService : AccessibilityService() {
                 val labels = (0 until choices.length()).map { choices.optString(it) }.filter { it.isNotBlank() }
                 if (labels.isNotEmpty()) out.append("\n   Choices: ").append(labels.joinToString(" / "))
             }
+            val fieldTarget = item.optString("fieldTarget").trim()
+            if (fieldTarget.isNotBlank()) out.append("\n   Matching answer box: ").append(fieldTarget)
+            else out.append("\n   Matching answer box: Not identified")
             val answer = item.optString("suggestedAnswer").trim()
             val source = item.optString("source", "unknown")
             if (answer.isNotBlank() && source != "unknown") out.append("\n   Suggested answer: ").append(answer)
@@ -554,7 +595,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setPadding(dp(6), dp(6), dp(6), dp(6))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(24, 24, 24))
                 setStroke(dp(1), Color.rgb(78, 78, 78))
@@ -599,37 +640,27 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             }
             addView(output, ViewGroup.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        box.addView(scroll, LinearLayout.LayoutParams(-1, dp(190)))
+        box.addView(scroll, LinearLayout.LayoutParams(-1, dp(112)))
         box.addView(makeButton("START") {
-            if (!SurveyBrain.isReady()) {
-                setPanelStatus("LOAD OFFLINE AI IN MAIN APP FIRST")
-                setOutput("The local AI model is not loaded. Open the main app and load the offline model first.")
+            val activePackage = findForegroundAppPackage()
+            if (activePackage.isBlank()) {
+                setPanelStatus("OPEN THE APP FIRST")
+                setOutput("I couldn't identify the foreground app. Open the app you want to inspect, then press START again.")
+            } else if (!SurveyBrain.isReady()) {
+                SurveyTestSettings.setAllowedPackage(this, activePackage)
+                SurveyTestSettings.setEnabled(this, true)
+                setPanelStatus("APP SELECTED — AI NOT LOADED")
+                setOutput("Selected: " + activePackage + "\nOpen AutoPilot AI and load its offline model, then return and press START.")
             } else {
-                SurveyTestSettings.clearTarget(this)
+                SurveyTestSettings.setAllowedPackage(this, activePackage)
                 SurveyTestSettings.setEnabled(this, true)
                 lastFingerprint = ""
+                lastScanAt = 0L
                 main.removeCallbacks(scanRunnable)
-                setPanelStatus("STARTED — OPEN YOUR TEST APP")
-                setOutput("Waiting for the app you want to inspect. The first app opened after START will be selected.")
-                SessionBus.post("Started continuous question scanning.")
+                setPanelStatus("READING " + activePackage)
+                setOutput("App selected. Reading visible text and locating answer fields…")
+                SessionBus.post("Selected foreground app: " + activePackage)
                 main.post(scanRunnable)
-            }
-        })
-        box.addView(makeButton("AUTO SCROLL") {
-            autoScrollEnabled = !autoScrollEnabled
-            main.removeCallbacks(autoScrollRunnable)
-            if (autoScrollEnabled) {
-                setPanelStatus("AUTO SCROLL ON")
-                main.post(autoScrollRunnable)
-            } else {
-                setPanelStatus("AUTO SCROLL OFF")
-            }
-        })
-        box.addView(makeButton("SCROLL DOWN") {
-            if (!scrollCurrentScreenDown()) {
-                setOutput("Couldn't find a scrollable area. This app may use a custom scrolling view that Android Accessibility doesn't expose.")
-            } else {
-                main.postDelayed(scanRunnable, 550L)
             }
         })
         box.addView(makeButton("STOP") {
@@ -651,7 +682,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         })
         panel = box
         panelParams = WindowManager.LayoutParams(
-            dp(270), WindowManager.LayoutParams.WRAP_CONTENT,
+            dp(218), WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
