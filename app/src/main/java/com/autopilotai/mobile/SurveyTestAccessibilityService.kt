@@ -196,7 +196,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         markScanPhase("SCREEN CAPTURE")
         main.removeCallbacks(scanWatchdogRunnable)
         main.postDelayed(scanWatchdogRunnable, WATCHDOG_TICK_MS)
-        setPanelStatus("CAPTURING SCREEN • 10%")
+        setPanelStatus("CAPTURING SCREEN")
         captureScreenText(windowId) { ocrText ->
             if (scanId != scanGeneration || !scanInFlight ||
                 !sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this)) return@captureScreenText
@@ -257,11 +257,11 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     // only and is discarded after local OCR; no image file is created.
     private fun captureScreenText(windowId: Int, callback: (String) -> Unit) {
         if (Build.VERSION.SDK_INT < 30) {
-            setPanelStatus("ACCESSIBILITY OCR FALLBACK • 20%")
+            setPanelStatus("ACCESSIBILITY TEXT FALLBACK")
             callback("")
             return
         }
-        setPanelStatus("CAPTURING SCREEN • 20%")
+        setPanelStatus("CAPTURING SCREEN")
         val previousVisibility = panel?.visibility ?: View.VISIBLE
         // On API 30–33 display capture includes accessibility overlays. Hide the panel
         // during capture so it cannot be mistaken for page text or cover the form.
@@ -293,7 +293,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
                 }
 
                 markScanPhase("SCREEN OCR")
-                setPanelStatus("RUNNING ON-DEVICE OCR • 35%")
+                setPanelStatus("RUNNING ON-DEVICE OCR")
                 val ocrTask = runCatching {
                     textRecognizer.process(InputImage.fromBitmap(bitmap, 0))
                 }.getOrElse { error ->
@@ -305,7 +305,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
                 }
                 ocrTask
                     .addOnSuccessListener { result ->
-                        setPanelStatus("OCR COMPLETE • 55%")
+                        setPanelStatus("OCR COMPLETE • STARTING ANALYSIS")
                         val visualLayout = result.textBlocks.flatMap { block ->
                             block.lines.mapNotNull { line ->
                                 val box = line.boundingBox ?: return@mapNotNull null
@@ -413,7 +413,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             .filter { it.length in 2..500 }
             .distinct()
         if (lines.isEmpty()) {
-            setPanelStatus("NO TEXT FOUND • 0%")
+            setPanelStatus("NO TEXT FOUND")
             setOutput("The selected app is open, but neither screenshot OCR nor Android Accessibility exposed readable text.\n\nTry opening the actual question page (not a loading screen). If the page is a custom canvas or protected view, Android may not expose its text.")
             SessionBus.post("Scan completed: no readable text from OCR or Accessibility.")
             finishScan(scanId)
@@ -424,7 +424,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         val stamp = MessageDigest.getInstance("SHA-256").digest(pageText.toByteArray())
             .joinToString("") { "%02x".format(it) }
         if (stamp == lastFingerprint) {
-            setPanelStatus("SCREEN UNCHANGED • OCR 100%")
+            setPanelStatus("SCREEN UNCHANGED")
             finishScan(scanId)
             return
         }
@@ -433,7 +433,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         markScanPhase("LOCAL AI")
         main.removeCallbacks(scanWatchdogRunnable)
         main.postDelayed(scanWatchdogRunnable, WATCHDOG_TICK_MS)
-        setPanelStatus("TEXT READ • ${lines.size} LINES • 65%")
+        setPanelStatus("READ ${lines.size} LINES • ANALYSING")
         setOutput("Read ${lines.size} text lines (${ocrLines.size} from screenshot OCR, ${accessibilityTexts.size} from Accessibility).\n\nAnalysing questions and matching visible answer fields…")
         val prompt = """
             You are extracting questions from the current screen of an app the user is authorised to test.
@@ -458,7 +458,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             ${lines.take(60).joinToString("\n").take(6500)}
         """.trimIndent()
 
-        setPanelStatus("LOCAL AI ANALYSING • 80%")
+        setPanelStatus("LOCAL AI ANALYSING • 60S WATCHDOG")
         SurveyBrain.ask(prompt) { raw, error ->
             main.post {
                 if (scanId != scanGeneration) return@post
@@ -466,17 +466,17 @@ class SurveyTestAccessibilityService : AccessibilityService() {
                 if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this)) return@post
                 if (error != null) {
                     lastFingerprint = ""
-                    setPanelStatus("AI ERROR • OCR 100%")
+                    setPanelStatus("AI ANALYSIS ERROR")
                     setOutput("SCREEN TEXT WAS READ SUCCESSFULLY.\n\nLocal AI analysis failed: $error\n\nRecognised text:\n" + lines.take(70).joinToString("\n"))
                     SessionBus.post("OCR completed; local AI analysis failed: " + error)
                 } else {
                     val result = parseQuestionOutput(raw.orEmpty())
                     if (result.isBlank()) {
-                        setPanelStatus("AI FORMAT ERROR • OCR 100%")
+                        setPanelStatus("AI RESPONSE FORMAT ERROR")
                         setOutput("SCREEN TEXT WAS READ SUCCESSFULLY, BUT THE MODEL DID NOT RETURN USABLE QUESTION DATA.\n\nRecognised text:\n" + lines.take(70).joinToString("\n") + "\n\nRaw model response:\n" + raw.orEmpty().take(1800))
                         SessionBus.post("OCR completed; model response could not be parsed.")
                     } else {
-                        setPanelStatus("COMPLETE • OCR + AI 100%")
+                        setPanelStatus("COMPLETE")
                         setOutput(result)
                         SessionBus.post("Screen processed: ${lines.size} text lines; ${ocrLines.size} OCR lines.")
                     }
