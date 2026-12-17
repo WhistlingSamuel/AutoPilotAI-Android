@@ -34,8 +34,18 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 
 class SurveyTestAccessibilityService : AccessibilityService() {
+    companion object {
+        private const val WATCHDOG_TICK_MS = 5_000L
+        private const val CAPTURE_PHASE_WATCHDOG_MS = 35_000L
+        private const val AI_PHASE_WATCHDOG_MS = 75_000L
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private var busy = false
+    @Volatile private var scanInFlight = false
+    @Volatile private var scanGeneration = 0L
+    @Volatile private var scanPhase = "IDLE"
+    @Volatile private var phaseStartedAt = 0L
     @Volatile private var autoScrollEnabled = false
     private var lastFingerprint = ""
     private var lastScanAt = 0L
@@ -88,7 +98,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         if (actualEvent.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
             rememberManualProfileEntry(actualEvent)
         }
-        if (busy) return
+        if (busy || scanInFlight) return
         val now = System.currentTimeMillis()
         if (now - lastScanAt < 850L) return
         lastScanAt = now
@@ -163,7 +173,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     }
 
     private fun scanCurrentWindow() {
-        if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this) || busy) return
+        if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this) || busy || scanInFlight) return
         val root = rootInActiveWindow ?: run {
             setPanelStatus("WAITING FOR APP WINDOW")
             setOutput("START is active, but Android has not exposed an app window yet. Keep the target app open and try again.")
@@ -181,10 +191,65 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         } finally {
             runCatching { root.recycle() }
         }
+        val scanId = ++scanGeneration
+        scanInFlight = true
+        markScanPhase("SCREEN CAPTURE")
+        main.removeCallbacks(scanWatchdogRunnable)
+        main.postDelayed(scanWatchdogRunnable, WATCHDOG_TICK_MS)
         setPanelStatus("CAPTURING SCREEN • 10%")
         captureScreenText(windowId) { ocrText ->
-            if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this) || busy) return@captureScreenText
-            processScannedScreen(ocrText)
+            if (scanId != scanGeneration || !scanInFlight ||
+                !sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this)) return@captureScreenText
+            try {
+                processScannedScreen(ocrText, scanId)
+            } catch (e: Exception) {
+                finishScan(scanId)
+                lastFingerprint = ""
+                setPanelStatus("SCAN ERROR — RETRYING")
+                setOutput("The scan encountered an unexpected error: ${e.message ?: e.javaClass.simpleName}. The watchdog reset this scan; it is safe to try again.")
+                SessionBus.post("Scan pipeline error: ${e.message ?: e.javaClass.simpleName}")
+                main.postDelayed(scanRunnable, 2500L)
+            }
+        }
+    }
+
+    private fun markScanPhase(value: String) {
+        scanPhase = value
+        phaseStartedAt = System.currentTimeMillis()
+    }
+
+    private fun finishScan(scanId: Long) {
+        if (scanId != scanGeneration) return
+        busy = false
+        scanInFlight = false
+        markScanPhase("IDLE")
+        main.removeCallbacks(scanWatchdogRunnable)
+    }
+
+    // Detects stalled screenshot/OCR/model phases and invalidates late callbacks.
+    private val scanWatchdogRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (!scanInFlight || !sessionActive || guiUnloaded ||
+                !SurveyTestSettings.enabled(this@SurveyTestAccessibilityService)) return
+
+            val now = System.currentTimeMillis()
+            val timeout = if (scanPhase == "LOCAL AI") AI_PHASE_WATCHDOG_MS else CAPTURE_PHASE_WATCHDOG_MS
+            val elapsed = now - phaseStartedAt
+            if (elapsed >= timeout) {
+                val failedPhase = scanPhase
+                scanGeneration += 1L
+                scanInFlight = false
+                busy = false
+                markScanPhase("IDLE")
+                main.removeCallbacks(this)
+                lastFingerprint = ""
+                setPanelStatus("WATCHDOG RESET — RETRYING")
+                setOutput("The $failedPhase stage did not respond in time. I stopped waiting for this scan and reset its state. The same screen will be retried automatically. If local AI itself is stuck, its separate 60-second watchdog will cancel and rebuild the AI conversation.")
+                SessionBus.post("WATCHDOG: timed out during $failedPhase after ${elapsed / 1000}s; scan state reset.")
+                main.postDelayed(scanRunnable, 3000L)
+            } else {
+                main.postDelayed(this, WATCHDOG_TICK_MS)
+            }
         }
     }
 
@@ -227,8 +292,18 @@ class SurveyTestAccessibilityService : AccessibilityService() {
                     return
                 }
 
+                markScanPhase("SCREEN OCR")
                 setPanelStatus("RUNNING ON-DEVICE OCR • 35%")
-                textRecognizer.process(InputImage.fromBitmap(bitmap, 0))
+                val ocrTask = runCatching {
+                    textRecognizer.process(InputImage.fromBitmap(bitmap, 0))
+                }.getOrElse { error ->
+                    runCatching { bitmap.recycle() }
+                    setPanelStatus("OCR FAILED — USING ACCESSIBILITY TEXT")
+                    SessionBus.post("Could not start screenshot OCR: " + (error.message ?: error.javaClass.simpleName))
+                    callback("")
+                    return
+                }
+                ocrTask
                     .addOnSuccessListener { result ->
                         setPanelStatus("OCR COMPLETE • 55%")
                         val visualLayout = result.textBlocks.flatMap { block ->
@@ -303,11 +378,13 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun processScannedScreen(ocrText: String) {
-        if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this) || busy) return
+    private fun processScannedScreen(ocrText: String, scanId: Long) {
+        if (scanId != scanGeneration || !scanInFlight ||
+            !sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this)) return
         val root = rootInActiveWindow ?: run {
             setPanelStatus("TEXT CAPTURED — WINDOW LOST")
             setOutput("Text capture finished, but Android closed the selected app window before it could be analysed.")
+            finishScan(scanId)
             return
         }
         val accessibilityTexts = mutableListOf<String>()
@@ -316,6 +393,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         try {
             if (root.packageName?.toString() != SurveyTestSettings.allowedPackage(this)) {
                 setPanelStatus("WAITING FOR SELECTED APP")
+                finishScan(scanId)
                 return
             }
             collect(root, accessibilityTexts, controls, 0)
@@ -338,6 +416,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             setPanelStatus("NO TEXT FOUND • 0%")
             setOutput("The selected app is open, but neither screenshot OCR nor Android Accessibility exposed readable text.\n\nTry opening the actual question page (not a loading screen). If the page is a custom canvas or protected view, Android may not expose its text.")
             SessionBus.post("Scan completed: no readable text from OCR or Accessibility.")
+            finishScan(scanId)
             return
         }
 
@@ -346,10 +425,14 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             .joinToString("") { "%02x".format(it) }
         if (stamp == lastFingerprint) {
             setPanelStatus("SCREEN UNCHANGED • OCR 100%")
+            finishScan(scanId)
             return
         }
         lastFingerprint = stamp
         busy = true
+        markScanPhase("LOCAL AI")
+        main.removeCallbacks(scanWatchdogRunnable)
+        main.postDelayed(scanWatchdogRunnable, WATCHDOG_TICK_MS)
         setPanelStatus("TEXT READ • ${lines.size} LINES • 65%")
         setOutput("Read ${lines.size} text lines (${ocrLines.size} from screenshot OCR, ${accessibilityTexts.size} from Accessibility).\n\nAnalysing questions and matching visible answer fields…")
         val prompt = """
@@ -378,9 +461,11 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         setPanelStatus("LOCAL AI ANALYSING • 80%")
         SurveyBrain.ask(prompt) { raw, error ->
             main.post {
-                busy = false
+                if (scanId != scanGeneration) return@post
+                finishScan(scanId)
                 if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this)) return@post
                 if (error != null) {
+                    lastFingerprint = ""
                     setPanelStatus("AI ERROR • OCR 100%")
                     setOutput("SCREEN TEXT WAS READ SUCCESSFULLY.\n\nLocal AI analysis failed: $error\n\nRecognised text:\n" + lines.take(70).joinToString("\n"))
                     SessionBus.post("OCR completed; local AI analysis failed: " + error)
@@ -703,6 +788,11 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             } else {
                 SurveyTestSettings.setAllowedPackage(this, activePackage)
                 SurveyTestSettings.setEnabled(this, true)
+                scanGeneration += 1L
+                scanInFlight = false
+                busy = false
+                markScanPhase("IDLE")
+                main.removeCallbacks(scanWatchdogRunnable)
                 lastFingerprint = ""
                 lastScanAt = 0L
                 main.removeCallbacks(scanRunnable)
@@ -717,8 +807,11 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             main.removeCallbacks(autoScrollRunnable)
             SurveyTestSettings.setEnabled(this, false)
             SurveyTestSettings.clearTarget(this)
-            lastFingerprint = ""
+            scanGeneration += 1L
+            scanInFlight = false
             busy = false
+            markScanPhase("IDLE")
+            main.removeCallbacks(scanWatchdogRunnable)
             main.removeCallbacks(scanRunnable)
             setPanelStatus("STOPPED")
             setOutput("Scanning paused. Press START to scan again. Saved memory is unchanged.")
@@ -753,8 +846,11 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         guiUnloaded = true
         SurveyTestSettings.setEnabled(this, false)
         SurveyTestSettings.clearTarget(this)
+        scanGeneration += 1L
+        scanInFlight = false
         lastFingerprint = ""
         busy = false
+        markScanPhase("IDLE")
         autoScrollEnabled = false
         main.removeCallbacksAndMessages(null)
 
@@ -862,7 +958,11 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
         SurveyTestSettings.setEnabled(this, false)
         SurveyTestSettings.clearTarget(this)
+        scanGeneration += 1L
+        scanInFlight = false
         busy = false
+        markScanPhase("IDLE")
+        main.removeCallbacks(scanWatchdogRunnable)
         lastFingerprint = ""
         SessionBus.post("Android interrupted accessibility. Automation paused.")
     }
@@ -870,6 +970,10 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         sessionActive = false
         SurveyTestSettings.setEnabled(this, false)
         SurveyTestSettings.clearTarget(this)
+        scanGeneration += 1L
+        scanInFlight = false
+        busy = false
+        markScanPhase("IDLE")
         autoScrollEnabled = false
         main.removeCallbacksAndMessages(null)
         SurveyBrain.unload()
