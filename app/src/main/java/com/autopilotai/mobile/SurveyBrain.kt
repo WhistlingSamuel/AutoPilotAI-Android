@@ -89,7 +89,7 @@ object SurveyBrain {
             }
             try {
                 // Use the LiteRT-LM API form already verified by the earlier build.
-                val response = active.sendMessage(prompt).toString()
+                val response = active.sendMessage(prompt, maxOutputToken = 192).toString()
                 SessionBus.post("Local AI inference completed; response received (${response.length} characters).")
                 callback(response, null)
             } catch (e: Exception) {
