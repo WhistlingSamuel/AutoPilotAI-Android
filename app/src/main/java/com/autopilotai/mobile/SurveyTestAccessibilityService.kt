@@ -187,8 +187,14 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             callback("")
             return
         }
+        val previousVisibility = panel?.visibility ?: View.VISIBLE
+        // On API 30–33 display capture includes accessibility overlays. Hide the panel
+        // during capture so it cannot be mistaken for page text or cover the form.
+        if (Build.VERSION.SDK_INT < 34) panel?.visibility = View.INVISIBLE
+        fun restorePanel() { if (Build.VERSION.SDK_INT < 34) panel?.visibility = previousVisibility }
         val screenshotCallback = object : TakeScreenshotCallback {
             override fun onSuccess(screenshot: ScreenshotResult) {
+                restorePanel()
                 val buffer = screenshot.hardwareBuffer
                 val hardwareBitmap = runCatching {
                     Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
@@ -229,6 +235,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             }
 
             override fun onFailure(errorCode: Int) {
+                restorePanel()
                 callback("")
             }
         }
@@ -241,7 +248,10 @@ class SurveyTestAccessibilityService : AccessibilityService() {
                 // API 30-33: only display capture is available.
                 takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, screenshotCallback)
             }
-        }.onFailure { callback("") }
+        }.onFailure {
+            restorePanel()
+            callback("")
+        }
     }
 
     private fun controlsForPrompt(root: AccessibilityNodeInfo): String {
