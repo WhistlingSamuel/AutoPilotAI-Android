@@ -88,7 +88,10 @@ object SurveyBrain {
                 return@execute
             }
             try {
-                // Bound output length so the small on-device model cannot generate indefinitely.\n                val response = active.sendMessage(prompt, maxOutputToken = 192)\n                callback(response.text, null)
+                // Use the LiteRT-LM API form already verified by the earlier build.
+                val response = active.sendMessage(prompt).toString()
+                SessionBus.post("Local AI inference completed; response received (${response.length} characters).")
+                callback(response, null)
             } catch (e: Exception) {
                 callback(null, e.message ?: e.javaClass.simpleName)
             }
