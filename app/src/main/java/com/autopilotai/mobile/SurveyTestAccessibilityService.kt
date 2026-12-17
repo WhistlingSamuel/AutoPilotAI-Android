@@ -165,15 +165,23 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     private fun scanCurrentWindow() {
         if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this) || busy) return
         val root = rootInActiveWindow ?: run {
-            setPanelStatus("NO ACCESSIBILITY WINDOW")
-            SessionBus.post("No accessibility window found.")
+            setPanelStatus("WAITING FOR APP WINDOW")
+            setOutput("START is active, but Android has not exposed an app window yet. Keep the target app open and try again.")
             return
         }
-        if (root.packageName?.toString() != SurveyTestSettings.allowedPackage(this)) {
-            setPanelStatus("WAITING FOR LOCKED TEST APP")
-            return
+        val windowId: Int
+        val targetPackage = SurveyTestSettings.allowedPackage(this)
+        try {
+            val actualPackage = root.packageName?.toString().orEmpty()
+            if (actualPackage != targetPackage) {
+                setPanelStatus("WAITING FOR SELECTED APP")
+                return
+            }
+            windowId = root.windowId
+        } finally {
+            runCatching { root.recycle() }
         }
-        val windowId = root.windowId
+        setPanelStatus("CAPTURING SCREEN • 10%")
         captureScreenText(windowId) { ocrText ->
             if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this) || busy) return@captureScreenText
             processScannedScreen(ocrText)
@@ -184,9 +192,11 @@ class SurveyTestAccessibilityService : AccessibilityService() {
     // only and is discarded after local OCR; no image file is created.
     private fun captureScreenText(windowId: Int, callback: (String) -> Unit) {
         if (Build.VERSION.SDK_INT < 30) {
+            setPanelStatus("ACCESSIBILITY OCR FALLBACK • 20%")
             callback("")
             return
         }
+        setPanelStatus("CAPTURING SCREEN • 20%")
         val previousVisibility = panel?.visibility ?: View.VISIBLE
         // On API 30–33 display capture includes accessibility overlays. Hide the panel
         // during capture so it cannot be mistaken for page text or cover the form.
@@ -217,8 +227,10 @@ class SurveyTestAccessibilityService : AccessibilityService() {
                     return
                 }
 
+                setPanelStatus("RUNNING ON-DEVICE OCR • 35%")
                 textRecognizer.process(InputImage.fromBitmap(bitmap, 0))
                     .addOnSuccessListener { result ->
+                        setPanelStatus("OCR COMPLETE • 55%")
                         val visualLayout = result.textBlocks.flatMap { block ->
                             block.lines.mapNotNull { line ->
                                 val box = line.boundingBox ?: return@mapNotNull null
@@ -228,14 +240,18 @@ class SurveyTestAccessibilityService : AccessibilityService() {
                         runCatching { bitmap.recycle() }
                         callback((listOf(result.text) + visualLayout).joinToString("\n"))
                     }
-                    .addOnFailureListener {
+                    .addOnFailureListener { error ->
                         runCatching { bitmap.recycle() }
+                        setPanelStatus("OCR FAILED — USING ACCESSIBILITY TEXT")
+                        SessionBus.post("Screenshot OCR failed: " + (error.message ?: error.javaClass.simpleName))
                         callback("")
                     }
             }
 
             override fun onFailure(errorCode: Int) {
                 restorePanel()
+                setPanelStatus("SCREEN CAPTURE FAILED — USING ACCESSIBILITY TEXT")
+                SessionBus.post("Android screenshot capture failed with code " + errorCode)
                 callback("")
             }
         }
@@ -289,15 +305,28 @@ class SurveyTestAccessibilityService : AccessibilityService() {
 
     private fun processScannedScreen(ocrText: String) {
         if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this) || busy) return
-        val root = rootInActiveWindow ?: return
-        if (root.packageName?.toString() != SurveyTestSettings.allowedPackage(this)) return
-
+        val root = rootInActiveWindow ?: run {
+            setPanelStatus("TEXT CAPTURED — WINDOW LOST")
+            setOutput("Text capture finished, but Android closed the selected app window before it could be analysed.")
+            return
+        }
         val accessibilityTexts = mutableListOf<String>()
         val controls = mutableListOf<Control>()
-        collect(root, accessibilityTexts, controls, 0)
-        recycle(controls)
+        val controlDescription: String
+        try {
+            if (root.packageName?.toString() != SurveyTestSettings.allowedPackage(this)) {
+                setPanelStatus("WAITING FOR SELECTED APP")
+                return
+            }
+            collect(root, accessibilityTexts, controls, 0)
+            controlDescription = controls.take(80).joinToString("\n") {
+                "label=${it.label}; editable=${it.editable}; checkable=${it.checkable}; clickable=${it.clickable}; bounds=${it.bounds}; class=${it.className}"
+            }.ifBlank { "No accessible controls found." }
+        } finally {
+            recycle(controls)
+            runCatching { root.recycle() }
+        }
 
-        // Use accessibility text when Android does not provide a screenshot.
         val ocrLines = ocrText.lines()
             .map { it.substringBefore(" @ ").removePrefix("OCR_BOX:").trim() }
             .filter { it.isNotBlank() }
@@ -306,55 +335,65 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             .filter { it.length in 2..500 }
             .distinct()
         if (lines.isEmpty()) {
-            setPanelStatus("NO READABLE TEXT")
-            setOutput("No text could be read from this screen. Try scrolling or check whether the app exposes text to Android Accessibility.")
+            setPanelStatus("NO TEXT FOUND • 0%")
+            setOutput("The selected app is open, but neither screenshot OCR nor Android Accessibility exposed readable text.\n\nTry opening the actual question page (not a loading screen). If the page is a custom canvas or protected view, Android may not expose its text.")
+            SessionBus.post("Scan completed: no readable text from OCR or Accessibility.")
             return
         }
+
         val pageText = lines.joinToString("\n")
         val stamp = MessageDigest.getInstance("SHA-256").digest(pageText.toByteArray())
             .joinToString("") { "%02x".format(it) }
-        if (stamp == lastFingerprint) return
+        if (stamp == lastFingerprint) {
+            setPanelStatus("SCREEN UNCHANGED • OCR 100%")
+            return
+        }
         lastFingerprint = stamp
-
         busy = true
-        setPanelStatus(if (ocrLines.isNotEmpty()) "READING SCREEN…" else "READING ACCESSIBILITY TEXT…")
+        setPanelStatus("TEXT READ • ${lines.size} LINES • 65%")
+        setOutput("Read ${lines.size} text lines (${ocrLines.size} from screenshot OCR, ${accessibilityTexts.size} from Accessibility).\n\nAnalysing questions and matching visible answer fields…")
         val prompt = """
-            Extract every actual question or form field prompt from this screen for the user's own app
-            or an authorised test. A question may not have a question mark. Include clear field labels
-            such as Age only when they request an answer. Do not list page titles, instructions,
-            navigation labels, buttons, or answer choices as questions. Keep original wording and
-            attach visible choices to the correct question.
-            Suggest an answer only when supported by saved profile facts or reliable general knowledge.
-            Never invent personal facts. If a personal fact is not saved, leave suggestedAnswer empty.
-            Also inspect the supplied control descriptions. For each question, identify the best matching
-            visible editable field by its label, hint, nearby text, and bounds. Report the field label and
-            bounds as fieldTarget; if no matching field exists use an empty string. Do not guess a match.
-            Do not click, type into, or submit controls.
-            Return ONLY JSON:
+            You are extracting questions from the current screen of an app the user is authorised to test.
+            Read ALL supplied screen text. Extract every actual question or answer-requesting field, even
+            when it has no question mark or uses unusual wording. Recognise paraphrases and conversational
+            questions. Do not mistake page titles, instructions, navigation, buttons, or choices for questions.
+            Preserve each question's exact wording and attach only its relevant visible choices.
+            Classify questions as personal, general knowledge, choice, or unknown.
+            For personal-experience questions, NEVER invent what the user did, saw, bought, heard, or experienced.
+            Only suggest a personal answer if the saved profile explicitly supports it; otherwise explain that
+            the required fact is unknown. Do not assume that wording in a question is true about the user.
+            For general knowledge, answer only when the answer is factual and you are confident.
+            Identify the best matching visible editable answer field using label, hint, nearby text and bounds.
+            Do not click, type, select, scroll, or submit anything.
+            Return valid compact JSON only, no markdown:
             {"questions":[{"question":"","type":"personal|general|choice|unknown","choices":[],"suggestedAnswer":"","source":"profile|knowledge|unknown","confidence":0.0,"fieldTarget":""}],"notes":""}
-            Saved profile:
+            Saved profile facts:
             ${SurveyMemory.asPromptText(this)}
             Visible controls:
-            ${controlsForPrompt(root)}
+            $controlDescription
             Screen text:
-            ${lines.take(180).joinToString("\n")}
+            ${lines.take(220).joinToString("\n")}
         """.trimIndent()
 
+        setPanelStatus("LOCAL AI ANALYSING • 80%")
         SurveyBrain.ask(prompt) { raw, error ->
             main.post {
                 busy = false
                 if (!sessionActive || guiUnloaded || !SurveyTestSettings.enabled(this)) return@post
                 if (error != null) {
-                    setPanelStatus("LOCAL AI ERROR")
-                    setOutput("Question extraction failed: " + error + "\n\nThe screen text was detected, but the local model did not return an answer.")
+                    setPanelStatus("AI ERROR • OCR 100%")
+                    setOutput("SCREEN TEXT WAS READ SUCCESSFULLY.\n\nLocal AI analysis failed: $error\n\nRecognised text:\n" + lines.take(70).joinToString("\n"))
+                    SessionBus.post("OCR completed; local AI analysis failed: " + error)
                 } else {
                     val result = parseQuestionOutput(raw.orEmpty())
                     if (result.isBlank()) {
-                        setPanelStatus("NO QUESTIONS EXTRACTED")
-                        setOutput("The screen was read, but no clear questions were extracted.\n\nRecognised text:\n" + lines.take(70).joinToString("\n"))
+                        setPanelStatus("AI FORMAT ERROR • OCR 100%")
+                        setOutput("SCREEN TEXT WAS READ SUCCESSFULLY, BUT THE MODEL DID NOT RETURN USABLE QUESTION DATA.\n\nRecognised text:\n" + lines.take(70).joinToString("\n") + "\n\nRaw model response:\n" + raw.orEmpty().take(1800))
+                        SessionBus.post("OCR completed; model response could not be parsed.")
                     } else {
-                        setPanelStatus("QUESTIONS EXTRACTED")
+                        setPanelStatus("COMPLETE • OCR + AI 100%")
                         setOutput(result)
+                        SessionBus.post("Screen processed: ${lines.size} text lines; ${ocrLines.size} OCR lines.")
                     }
                 }
             }
