@@ -1,59 +1,51 @@
-# Survey Test Agent (Android)
+# AutoPilot AI — Android screen-question reader
 
-A small Android app for **automated testing of survey-style forms in a test app you own or are authorised to test**.
+A small Android app for reading and understanding visible questions in apps/forms the user owns or is authorised to test. It runs OCR and its text model on the phone; no paid AI API key is required.
 
-It uses a local AI model. No API key or cloud AI account is needed.
+## Setup
 
-## Simple setup
+1. Download the **direct APK** from the latest successful prerelease on the [GitHub Releases page](https://github.com/WhistlingSamuel/AutoPilotAI-Android/releases).
+2. Open the file named **AutoPilotAI.apk** and install it. It is an APK file, not a ZIP that needs extracting.
+3. Open **AutoPilot AI**.
+4. Tap **DOWNLOAD FREE OFFLINE AI**. The app downloads the Qwen3 0.6B LiteRT-LM model (about 586 MB) once. Use Wi-Fi and make sure the phone has enough free storage.
+5. Wait for **OFFLINE AI READY**.
+6. Tap **ENABLE FLOATING AGENT** and enable the Android Accessibility service when Android asks.
+7. Open an app/form you own or are authorised to test, then open the floating panel and press **START**.
+8. Press **STOP** to pause scanning. **FORCE STOP** removes the floating interface and disables the Accessibility service; re-enable it in Android settings before using the agent again.
 
-1. Download and install the APK from the latest successful [GitHub Actions build](https://github.com/WhistlingSamuel/AutoPilotAI-Android/actions).
-2. Open **Survey Test Agent**.
-3. Tap **DOWNLOAD FREE OFFLINE AI**. The app downloads the Qwen3 0.6B LiteRT-LM model from Hugging Face (about 586 MB). Do this once while connected to Wi-Fi. The model stays in the app's private storage and is used offline afterwards.
-4. Wait for **OFFLINE AI READY**.
-5. Tap **ENABLE FLOATING AGENT**. Android Accessibility settings open. Find **Survey Test Agent** and switch it on. Android shows its own confirmation.
-6. Return to the app. A small **ST** floating button appears.
-7. Open the small panel and tap **ARM / START**.
-8. Switch to the test app you want to test. The agent automatically locks onto the first app you open after arming; you do not need to enter a package name.
-9. The floating panel can be dragged by its header. Tap **PAUSE** whenever you want to stop it.
+## What the current build actually does
 
-## What it does
+- Captures the selected app screen in memory and runs on-device ML Kit OCR.
+- Reads text and controls exposed through Android Accessibility.
+- Sends the extracted text to the local Qwen3 0.6B model to identify questions, visible choices, and possible matching answer fields.
+- Suggests answers only when supported by saved profile facts or confident general knowledge. It must not invent personal experiences or personal details.
+- Does **not** currently type into fields, select choices, click Next, submit forms, or automatically scroll. The field match is a model-generated suggestion, not a verified control mapping.
+- Has a scan watchdog to detect stalled capture/OCR, prevent overlapping scans, invalidate late results, and retry a fresh scan.
+- Has a separate 60-second AI watchdog. It requests cancellation and rebuilds the conversation after a stalled generation. A watchdog can recover known stalled stages; it cannot repair every possible Android/device/library failure.
 
-- Reads visible text and accessible form controls.
-- Uses Qwen3 0.6B locally to interpret questions.
-- Fills supported text fields, selects supported choices, and advances using visible Next/Continue controls.
-- Uses a local synthetic test profile (the starter age value of 22 is fictional test data).
-- Learns reusable synthetic profile details when the model returns a confident memory update.
-- Keeps memory on the phone. Edit or correct it in **LOCAL TEST MEMORY**.
-- Shows a persistent Android notification and a floating pause control while Accessibility is enabled.
+## Local memory and privacy
 
-## Important limits
+- A small set of profile facts is stored in app-private SharedPreferences on the phone.
+- The current implementation learns only when it sees the user type into a labelled, non-password field in the selected app and can match the nearby label to a supported profile field.
+- It does not know personal facts that have never been provided. Unknown personal-experience questions are left unanswered.
+- Memory survives normal app updates and restarts. Uninstalling the app or clearing its app storage removes it.
+- The app does not upload captured screen text to a cloud AI service in this workflow. Screenshots are processed in memory and are not saved as image files.
+- Use only with forms and apps you own or are authorised to test. Do not use synthetic or guessed profile details to misrepresent yourself in real surveys.
 
-- Use only with test forms in an app you own or are authorised to test. Do not use fictional profile data to misrepresent yourself in real surveys.
-- Unknown or low-confidence personal questions are left unanswered.
-- Final Submit/Finish is deliberately not automated. The agent can fill and advance through test questions, but does not send the final form.
-- It can only read controls exposed through Android Accessibility. Image-only questions and some custom WebViews may not expose their content.
-- The local model is about 586 MB and uses additional RAM while running. Performance depends on the phone.
-- The first model download needs internet. After it is stored locally, model inference works offline.
-- Android can stop background components. Force-stopping the app or disabling its Accessibility service stops the agent.
+## Technical details
 
-## Downloading the APK
+- Android min SDK: 26; target SDK: 35.
+- OCR: ML Kit Text Recognition 16.0.1 (Latin script).
+- Local model runtime: Google LiteRT-LM Android 0.18.0.
+- Model: Qwen3 0.6B LiteRT-LM, CPU backend.
+- The model is downloaded separately and is not bundled inside the APK.
+- The APK is a debug build. Android may show the normal install warning for apps installed outside the Play Store.
 
-1. Open [Actions](https://github.com/WhistlingSamuel/AutoPilotAI-Android/actions).
-2. Choose the newest run for the `survey-test-agent` branch.
-3. Wait for a green **Success** result.
-4. Scroll to **Artifacts** and download `SurveyTestAgent-debug-apk`.
-5. Extract the ZIP and install `app-debug.apk`.
+## Build status
 
-If the run failed or there is no Artifacts section, no APK was produced. Open the failed run and expand **Build debug APK** to see the first real compiler error. Warnings are not necessarily fatal.
+The GitHub Actions workflow builds the debug APK, retains a backup build artifact, and publishes a direct `.apk` asset to a prerelease. Download **AutoPilotAI.apk** from [Releases](https://github.com/WhistlingSamuel/AutoPilotAI-Android/releases). The Actions artifact itself is packaged by GitHub as a ZIP; use the Release asset instead to avoid extracting anything.
 
-## Technical notes
+## Official references
 
-- Runtime: Google LiteRT-LM Android 0.18.0, CPU backend.
-- Model: `litert-community/Qwen3-0.6B`, file `Qwen3-0.6B.litertlm`.
-- Model card lists the file at about 586 MB and supports CPU/GPU use. The app uses CPU for broader device compatibility.
-- The APK does not bundle the model. The app downloads it on first launch and checks the downloaded file size before loading.
-- The launcher icon is a simple custom survey/checkmark vector asset.
-
-Official references:
 - [LiteRT-LM Android guide](https://developers.google.com/edge/litert-lm/android)
 - [Qwen3 0.6B LiteRT model card](https://huggingface.co/litert-community/Qwen3-0.6B)
