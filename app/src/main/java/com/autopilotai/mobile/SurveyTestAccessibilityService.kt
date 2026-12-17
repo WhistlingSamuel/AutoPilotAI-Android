@@ -370,9 +370,9 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             Saved profile facts:
             ${SurveyMemory.asPromptText(this)}
             Visible controls:
-            $controlDescription
+            ${controlDescription.lines().take(30).joinToString("\n")}
             Screen text:
-            ${lines.take(220).joinToString("\n")}
+            ${lines.take(60).joinToString("\n").take(6500)}
         """.trimIndent()
 
         setPanelStatus("LOCAL AI ANALYSING • 80%")
