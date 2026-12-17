@@ -807,6 +807,7 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             main.removeCallbacks(autoScrollRunnable)
             SurveyTestSettings.setEnabled(this, false)
             SurveyTestSettings.clearTarget(this)
+            SurveyBrain.cancelCurrent()
             scanGeneration += 1L
             scanInFlight = false
             busy = false
