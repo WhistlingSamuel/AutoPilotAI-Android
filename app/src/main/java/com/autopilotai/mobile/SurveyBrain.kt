@@ -170,6 +170,18 @@ object SurveyBrain {
         }
     }
 
+    // STOP cancels only the current response and keeps the loaded model available.
+    fun cancelCurrent() {
+        worker.execute {
+            val active = conversation ?: return@execute
+            if (!inferenceActive) return@execute
+            runCatching { active.cancelProcess() }
+            resetConversation(active)
+            inferenceActive = false
+            SessionBus.post("WATCHDOG: active inference cancelled; a fresh conversation is ready.")
+        }
+    }
+
     // FORCE STOP and service destruction cancel an active native generation before closing.
     fun unload() {
         runCatching {
