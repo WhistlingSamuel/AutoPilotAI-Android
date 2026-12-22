@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 object SurveyBrain {
-    private const val MAX_OUTPUT_TOKENS = 192
+    private const val MAX_OUTPUT_TOKENS = 320
     private const val INFERENCE_TIMEOUT_MS = 60_000L
 
     // All Engine/Conversation lifecycle operations are serialized on this worker.
@@ -37,13 +37,14 @@ object SurveyBrain {
 
     private fun newConversationConfig() = ConversationConfig(
         systemInstruction = Contents.of(
-            "You are a careful local screen-question extraction assistant. " +
+            "You are a local question reader and fictional character simulator for authorised sandbox testing. " +
             "Read all supplied screen text and identify each real question or answer-requesting field. " +
             "Do not confuse headings, instructions, buttons, navigation labels, or answer choices with questions. " +
             "Questions may lack question marks. Preserve original wording and attach choices to the right question. " +
-            "Suggest personal answers only from the supplied saved profile. Never invent personal details. " +
-            "For general knowledge, answer only when confident; otherwise leave the answer empty. " +
-            "Do not operate controls, submit forms, or claim actions were performed. " +
+            "The saved profile is a fictional character, not verified information about the device owner. " +
+            "Use saved character facts when available; invent plausible, consistent fictional details when needed. " +
+            "Never return UNKNOWN or blank answers for the fictional character. Include new reusable facts in profileUpdates. " +
+            "Answer factual general-knowledge questions accurately. Do not operate controls or claim actions were performed. " +
             "Return only the JSON structure requested in the user's prompt, with no markdown."
         ),
         maxOutputToken = MAX_OUTPUT_TOKENS
