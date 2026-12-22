@@ -18,19 +18,19 @@ A small Android app for reading and understanding visible questions in apps/form
 - Captures the selected app screen in memory and runs on-device ML Kit OCR.
 - Reads text and controls exposed through Android Accessibility.
 - Sends the extracted text to the local Qwen3 0.6B model to identify questions, visible choices, and possible matching answer fields.
-- Suggests answers only when supported by saved profile facts or confident general knowledge. It must not invent personal experiences or personal details.
+- Runs a fictional BitLife-style test character. It uses the supplied starter profile and invents plausible, consistent answers for missing character details instead of returning UNKNOWN. Newly generated reusable details are saved locally between scans.
 - Does **not** currently type into fields, select choices, click Next, submit forms, or automatically scroll. The field match is a model-generated suggestion, not a verified control mapping.
 - Has a scan watchdog to detect stalled capture/OCR, prevent overlapping scans, invalidate late results, and retry a fresh scan.
 - Has a separate 60-second AI watchdog. It requests cancellation and rebuilds the conversation after a stalled generation. A watchdog can recover known stalled stages; it cannot repair every possible Android/device/library failure.
 
 ## Local memory and privacy
 
-- A small set of profile facts is stored in app-private SharedPreferences on the phone.
-- The current implementation learns only when it sees the user type into a labelled, non-password field in the selected app and can match the nearby label to a supported profile field.
-- It does not know personal facts that have never been provided. Unknown personal-experience questions are left unanswered.
+- The fictional starter profile and generated character details are stored in app-private SharedPreferences on the phone.
+- Generated details are only added when a matching profile field has no saved value, helping the character remain consistent across screens and restarts.
+- The postcode is the fictional placeholder `ZZ99 9ZZ`; it is not a deliverable personal address.
 - Memory survives normal app updates and restarts. Uninstalling the app or clearing its app storage removes it.
 - The app does not upload captured screen text to a cloud AI service in this workflow. Screenshots are processed in memory and are not saved as image files.
-- Use only with forms and apps you own or are authorised to test. Do not use synthetic or guessed profile details to misrepresent yourself in real surveys.
+- Use fictional answers only in apps/forms you own or are authorised to test. Do not use synthetic or guessed profile details to misrepresent yourself in real surveys.
 
 ## Technical details
 
