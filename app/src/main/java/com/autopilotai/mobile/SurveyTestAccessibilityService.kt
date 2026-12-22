@@ -434,21 +434,26 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         setPanelStatus("READ ${lines.size} LINES • ANALYSING")
         setOutput("Read ${lines.size} text lines (${ocrLines.size} from screenshot OCR, ${accessibilityTexts.size} from Accessibility).\n\nAnalysing questions and matching visible answer fields…")
         val prompt = """
-            You are extracting questions from the current screen of an app the user is authorised to test.
-            Read ALL supplied screen text. Extract every actual question or answer-requesting field, even
-            when it has no question mark or uses unusual wording. Recognise paraphrases and conversational
-            questions. Do not mistake page titles, instructions, navigation, buttons, or choices for questions.
-            Preserve each question's exact wording and attach only its relevant visible choices.
-            Classify questions as personal, general knowledge, choice, or unknown.
-            For personal-experience questions, NEVER invent what the user did, saw, bought, heard, or experienced.
-            Only suggest a personal answer if the saved profile explicitly supports it; otherwise explain that
-            the required fact is unknown. Do not assume that wording in a question is true about the user.
-            For general knowledge, answer only when the answer is factual and you are confident.
-            Identify the best matching visible editable answer field using label, hint, nearby text and bounds.
-            Do not click, type, select, scroll, or submit anything.
+            You are a character simulator for a fictional BitLife-style test persona in an authorised sandbox.
+            Analyse the current screen and extract every actual question or answer-requesting field.
+            Preserve exact question wording and attach only the relevant visible choices.
+            Do not mistake headings, instructions, navigation labels, buttons, or choices for questions.
+            The supplied profile is a fictional character profile, not verified information about the device owner.
+            Answer EVERY extracted question. Never output UNKNOWN, blank, unavailable, or needs confirmation.
+            For profile questions, use the saved profile exactly when a matching fact exists.
+            For missing profile details, invent a plausible, ordinary, internally consistent fictional answer
+            that fits the character's existing age/life stage, student status, household and other saved facts.
+            If you invent a reusable detail, include it in profileUpdates so it is remembered on later screens.
+            Keep invented details consistent across future scans. Never overwrite supplied profile facts.
+            For postcode questions, use the saved fictional placeholder exactly; do not claim it is a real,
+            deliverable postcode or a real person's address.
+            For general knowledge, provide the best factual answer you know. For opinion questions, choose a
+            reasonable fictional preference and keep it consistent. If choices are shown, choose the best fit
+            and return its exact visible wording.
+            Do not click, type, select, scroll, or submit anything. Only suggest answers in the output.
             Return valid compact JSON only, no markdown:
-            {"questions":[{"question":"","type":"personal|general|choice|unknown","choices":[],"suggestedAnswer":"","source":"profile|knowledge|unknown","confidence":0.0,"fieldTarget":""}],"notes":""}
-            Saved profile facts:
+            {"questions":[{"question":"","type":"personal|general|choice|opinion","choices":[],"suggestedAnswer":"","source":"profile|simulated|knowledge","confidence":0.0,"fieldTarget":""}],"profileUpdates":{},"notes":""}
+            Saved fictional character profile:
             ${SurveyMemory.asPromptText(this)}
             Visible controls:
             ${controlDescription.lines().take(30).joinToString("\n")}
@@ -488,8 +493,22 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         val end = raw.lastIndexOf('}')
         if (start < 0 || end <= start) return ""
         val json = runCatching { JSONObject(raw.substring(start, end + 1)) }.getOrNull() ?: return ""
+
+        // Persist newly invented fictional details without replacing supplied starter facts.
+        val updates = json.optJSONObject("profileUpdates")
+        if (updates != null) {
+            val keys = updates.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = updates.optString(key).trim()
+                if (value.isNotBlank() && value.length <= 180) {
+                    SurveyMemory.putIfAbsent(this, key, value)
+                }
+            }
+        }
+
         val questions = json.optJSONArray("questions") ?: return ""
-        val out = StringBuilder("EXTRACTED QUESTIONS\n")
+        val out = StringBuilder("FICTIONAL TEST CHARACTER • SUGGESTED ANSWERS\n")
         var count = 0
         for (i in 0 until questions.length()) {
             val item = questions.optJSONObject(i) ?: continue
@@ -504,16 +523,23 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             }
             val fieldTarget = item.optString("fieldTarget").trim()
             if (fieldTarget.isNotBlank()) out.append("\n   Matching answer box: ").append(fieldTarget)
-            else out.append("\n   Matching answer box: Not identified")
             val answer = item.optString("suggestedAnswer").trim()
-            val source = item.optString("source", "unknown")
-            if (answer.isNotBlank() && source != "unknown") out.append("\n   Suggested answer: ").append(answer)
-            else out.append("\n   Suggested answer: Not in saved memory / not confidently known")
+            val source = item.optString("source", "simulated")
+            val displayAnswer = answer.ifBlank { "A plausible fictional answer could not be generated for this item." }
+            val sourceLabel = when (source) {
+                "profile" -> "PROFILE"
+                "knowledge" -> "GENERAL KNOWLEDGE"
+                else -> "SIMULATED"
+            }
+            out.append("\n   Suggested answer: ").append(displayAnswer)
+            out.append("\n   Answer type: ").append(sourceLabel)
             out.append("\n")
         }
         val notes = json.optString("notes").trim()
         if (notes.isNotBlank()) out.append("\nNotes: ").append(notes)
-        return if (count == 0) "" else out.toString().trim()
+        if (count == 0) return ""
+        out.append("\nCharacter memory: ").append(SurveyMemory.factCount(this)).append(" saved details.")
+        return out.toString().trim()
     }
 
     private fun findQuestion(texts: List<String>): String {
