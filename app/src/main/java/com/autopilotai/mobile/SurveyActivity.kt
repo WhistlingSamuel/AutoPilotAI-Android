@@ -147,7 +147,7 @@ class SurveyActivity : Activity() {
         }, LinearLayout.LayoutParams(-1, dp(145)))
 
         root.addView(TextView(this).apply {
-            text = "Download the model once while online; inference and OCR then run on-device. Your profile memory stays in this app's private storage across normal app updates and restarts. Uninstalling the app or clearing its storage removes it. Use the agent only with forms and apps you own or are authorised to test. It must not invent personal details."
+            text = "FICTIONAL CHARACTER TEST MODE. The app starts with a synthetic BitLife-style profile and can invent consistent fictional details for missing questions. Generated details are saved locally so the character stays consistent. The postcode is a deliberately fictional placeholder, not a real address. Use only with forms and apps you own or are authorised to test; never use simulated answers to misrepresent yourself in real surveys."
             textSize = 10f
             setTextColor(Color.GRAY)
             setPadding(0, dp(11), 0, 0)
