@@ -16,8 +16,12 @@ object SurveyAnswerEngine {
         val items = mutableListOf<Item>()
         val seen = linkedSetOf<String>()
 
-        for (raw in screenLines) {
-            val line = cleanLine(raw)
+        val cleanedLines = screenLines.map(::cleanLine)
+        for (index in cleanedLines.indices) {
+            val raw = cleanedLines[index]
+            val next = cleanedLines.getOrNull(index + 1)
+            val line = if (next != null && raw.length < 90 && !raw.contains("?") &&
+                startsLikeQuestion(raw) && next.length < 140) "$raw $next" else raw
             if (line.length !in 3..260 || isNoise(line)) continue
             val key = SurveyMemory.keyForQuestion(line)
             if (!line.contains("?") && key.isBlank() && !startsLikeQuestion(line)) continue
