@@ -13,7 +13,11 @@ object SurveyMemory {
     private const val DATA = "profile"
 
     private val aliases = mapOf(
-        "age" to setOf("age", "your age", "what is your age", "how old are you", "years old"),
+        "age" to setOf("age", "your age", "what is your age", "how old are you", "years old", "age group"),
+        "name" to setOf("name", "full name", "first name", "surname"),
+        "nationality" to setOf("nationality", "national identity"),
+        "address" to setOf("address", "street address", "home address"),
+        "personal_income" to setOf("personal income", "your income", "annual salary", "personal salary"),
         "gender" to setOf("gender", "sex"),
         "ethnicity" to setOf("ethnicity", "ethnic group", "ethnic background"),
         "household_income" to setOf("household income", "annual household income", "income band", "total household income"),
@@ -31,8 +35,6 @@ object SurveyMemory {
         "household" to setOf("household", "living arrangement", "who do you live with", "who lives in your home"),
         "social_grade" to setOf("social grade", "social class", "socio economic group"),
         "postcode" to setOf("postcode", "postal code", "zip code", "zip", "what is your postcode"),
-        "country" to setOf("country", "where do you live", "country of residence"),
-        "city" to setOf("city", "town", "which city"),
         "date_of_birth" to setOf("date of birth", "dob", "birthday", "birth date"),
         "interests" to setOf("interests", "hobbies", "what do you enjoy"),
         "favourite_subject" to setOf("favourite subject", "favorite subject", "best subject")
@@ -51,6 +53,15 @@ object SurveyMemory {
     }
 
     private fun starterProfile(): JSONObject = JSONObject().apply {
+        put("age", "19")
+        put("name", "Alex Taylor (fictional character)")
+        put("nationality", "British")
+        put("country", "United Kingdom")
+        put("city", "Northbridge (fictional town)")
+        put("date_of_birth", "14 August 2007 (fictional)")
+        put("interests", "Gaming, football, technology and music")
+        put("favourite_subject", "Science")
+        put("personal_income", "No regular employment income; full-time student")
         put("gender", "Male")
         put("ethnicity", "White")
         put("household_income", "£50,000 to £54,999")
