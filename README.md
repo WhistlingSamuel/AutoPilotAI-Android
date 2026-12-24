@@ -17,7 +17,8 @@ A small Android app for reading and understanding visible questions in apps/form
 
 - Captures the selected app screen in memory and runs on-device ML Kit OCR.
 - Reads text and controls exposed through Android Accessibility.
-- Sends the extracted text to the local Qwen3 0.6B model to identify questions, visible choices, and possible matching answer fields.
+- Immediately generates suggested answers from the fictional profile and deterministic question rules as soon as OCR finishes; it does not wait for the model to respond.
+- Then asks the local Qwen3 0.6B model to identify additional questions, visible choices, and refine suggestions. If model output fails or is malformed, the immediate suggestions remain visible.
 - Runs a fictional BitLife-style test character. It uses the supplied starter profile and invents plausible, consistent answers for missing character details instead of returning UNKNOWN. Newly generated reusable details are saved locally between scans.
 - Does **not** currently type into fields, select choices, click Next, submit forms, or automatically scroll. The field match is a model-generated suggestion, not a verified control mapping.
 - Has a scan watchdog to detect stalled capture/OCR, prevent overlapping scans, invalidate late results, and retry a fresh scan.
