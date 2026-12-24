@@ -455,7 +455,8 @@ class SurveyTestAccessibilityService : AccessibilityService() {
             ${controlDescription.lines().take(20).joinToString("\n").take(1800)}
             SCREEN TEXT:
             ${lines.take(45).joinToString("\n").take(4200)}
-        """.trimIndent()ING • 60S WATCHDOG")
+        """.trimIndent()
+        setPanelStatus("LOCAL AI ENHANCING • 60S WATCHDOG")
         SurveyBrain.ask(prompt) { raw, error ->
             main.post {
                 if (scanId != scanGeneration) return@post
