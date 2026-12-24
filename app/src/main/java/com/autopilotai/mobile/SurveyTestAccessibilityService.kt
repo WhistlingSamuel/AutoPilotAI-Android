@@ -243,7 +243,11 @@ class SurveyTestAccessibilityService : AccessibilityService() {
                 main.removeCallbacks(this)
                 lastFingerprint = ""
                 setPanelStatus("WATCHDOG RESET — RETRYING")
-                setOutput("The $failedPhase stage did not respond in time. I stopped waiting for this scan and reset its state. The same screen will be retried automatically. If local AI itself is stuck, its separate 60-second watchdog will cancel and rebuild the AI conversation.")
+                if (failedPhase != "LOCAL AI") {
+                    setOutput("The $failedPhase stage timed out. The scan state was reset; the screen will be retried.")
+                } else {
+                    SessionBus.post("Local AI timed out; previously generated answer suggestions remain visible.")
+                }
                 SessionBus.post("WATCHDOG: timed out during $failedPhase after ${elapsed / 1000}s; scan state reset.")
             } else {
                 main.postDelayed(this, WATCHDOG_TICK_MS)
@@ -431,37 +435,27 @@ class SurveyTestAccessibilityService : AccessibilityService() {
         markScanPhase("LOCAL AI")
         main.removeCallbacks(scanWatchdogRunnable)
         main.postDelayed(scanWatchdogRunnable, WATCHDOG_TICK_MS)
-        setPanelStatus("READ ${lines.size} LINES • ANALYSING")
-        setOutput("Read ${lines.size} text lines (${ocrLines.size} from screenshot OCR, ${accessibilityTexts.size} from Accessibility).\n\nAnalysing questions and matching visible answer fields…")
+        val instantSuggestions = SurveyAnswerEngine.build(this, lines)
+        setPanelStatus("ANSWERS READY • AI ENHANCING")
+        setOutput(instantSuggestions + "\n\nLocal AI is checking for additional questions…")
         val prompt = """
-            You are a character simulator for a fictional BitLife-style test persona in an authorised sandbox.
-            Analyse the current screen and extract every actual question or answer-requesting field.
-            Preserve exact question wording and attach only the relevant visible choices.
-            Do not mistake headings, instructions, navigation labels, buttons, or choices for questions.
-            The supplied profile is a fictional character profile, not verified information about the device owner.
-            Answer EVERY extracted question. Never output UNKNOWN, blank, unavailable, or needs confirmation.
-            For profile questions, use the saved profile exactly when a matching fact exists.
-            For missing profile details, invent a plausible, ordinary, internally consistent fictional answer
-            that fits the character's existing age/life stage, student status, household and other saved facts.
-            If you invent a reusable detail, include it in profileUpdates so it is remembered on later screens.
-            Keep invented details consistent across future scans. Never overwrite supplied profile facts.
-            For postcode questions, use the saved fictional placeholder exactly; do not claim it is a real,
-            deliverable postcode or a real person's address.
-            For general knowledge, provide the best factual answer you know. For opinion questions, choose a
-            reasonable fictional preference and keep it consistent. If choices are shown, choose the best fit
-            and return its exact visible wording.
-            Do not click, type, select, scroll, or submit anything. Only suggest answers in the output.
-            Return valid compact JSON only, no markdown:
-            {"questions":[{"question":"","type":"personal|general|choice|opinion","choices":[],"suggestedAnswer":"","source":"profile|simulated|knowledge","confidence":0.0,"fieldTarget":""}],"profileUpdates":{},"notes":""}
-            Saved fictional character profile:
+            You extract and answer questions for a fictional character used in an authorised test app.
+            Return compact valid JSON only. Do not include markdown or explanations outside JSON.
+            Extract real questions and labelled form fields from the screen text. Ignore navigation,
+            headings, instructions and buttons. Keep question wording short and attach visible choices.
+            Answer every extracted question. Use the supplied profile exactly when it matches.
+            For missing details, invent plausible answers consistent with the character and include new
+            reusable details in profileUpdates. Never return UNKNOWN or empty answers.
+            Do not click, type, scroll, select or submit anything.
+            Format:
+            {"questions":[{"question":"","choices":[],"suggestedAnswer":"","source":"profile|simulated|knowledge","fieldTarget":""}],"profileUpdates":{},"notes":""}
+            PROFILE:
             ${SurveyMemory.asPromptText(this)}
-            Visible controls:
-            ${controlDescription.lines().take(30).joinToString("\n")}
-            Screen text:
-            ${lines.take(60).joinToString("\n").take(6500)}
-        """.trimIndent()
-
-        setPanelStatus("LOCAL AI ANALYSING • 60S WATCHDOG")
+            ACCESSIBLE CONTROLS:
+            ${controlDescription.lines().take(20).joinToString("\n").take(1800)}
+            SCREEN TEXT:
+            ${lines.take(45).joinToString("\n").take(4200)}
+        """.trimIndent()ING • 60S WATCHDOG")
         SurveyBrain.ask(prompt) { raw, error ->
             main.post {
                 if (scanId != scanGeneration) return@post
@@ -470,13 +464,13 @@ class SurveyTestAccessibilityService : AccessibilityService() {
                 if (error != null) {
                     lastFingerprint = ""
                     setPanelStatus("AI ANALYSIS ERROR")
-                    setOutput("SCREEN TEXT WAS READ SUCCESSFULLY.\n\nLocal AI analysis failed: $error\n\nRecognised text:\n" + lines.take(70).joinToString("\n"))
+                    setOutput(instantSuggestions + "\n\nAI ENHANCEMENT FAILED: " + error + "\nThe suggestions above are still available.")
                     SessionBus.post("OCR completed; local AI analysis failed: " + error)
                 } else {
                     val result = parseQuestionOutput(raw.orEmpty())
                     if (result.isBlank()) {
                         setPanelStatus("AI RESPONSE FORMAT ERROR")
-                        setOutput("SCREEN TEXT WAS READ SUCCESSFULLY, BUT THE MODEL DID NOT RETURN USABLE QUESTION DATA.\n\nRecognised text:\n" + lines.take(70).joinToString("\n") + "\n\nRaw model response:\n" + raw.orEmpty().take(1800))
+                        setOutput(instantSuggestions + "\n\nAI ENHANCEMENT DID NOT RETURN USABLE QUESTION DATA. The instant suggestions above are still available.")
                         SessionBus.post("OCR completed; model response could not be parsed.")
                     } else {
                         setPanelStatus("COMPLETE")
