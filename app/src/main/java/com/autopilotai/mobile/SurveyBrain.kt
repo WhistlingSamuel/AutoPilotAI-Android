@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 object SurveyBrain {
-    private const val MAX_OUTPUT_TOKENS = 320
+    private const val MAX_OUTPUT_TOKENS = 768
     private const val INFERENCE_TIMEOUT_MS = 60_000L
 
     // All Engine/Conversation lifecycle operations are serialized on this worker.
