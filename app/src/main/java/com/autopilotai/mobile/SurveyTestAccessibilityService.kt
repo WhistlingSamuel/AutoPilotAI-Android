@@ -468,16 +468,11 @@ class SurveyTestAccessibilityService : AccessibilityService() {
                     setOutput(instantSuggestions + "\n\nAI ENHANCEMENT FAILED: " + error + "\nThe suggestions above are still available.")
                     SessionBus.post("OCR completed; local AI analysis failed: " + error)
                 } else {
-                    val result = parseQuestionOutput(raw.orEmpty())
-                    if (result.isBlank()) {
-                        setPanelStatus("AI RESPONSE FORMAT ERROR")
-                        setOutput(instantSuggestions + "\n\nAI ENHANCEMENT DID NOT RETURN USABLE QUESTION DATA. The instant suggestions above are still available.")
-                        SessionBus.post("OCR completed; model response could not be parsed.")
-                    } else {
-                        setPanelStatus("COMPLETE")
-                        setOutput(result)
-                        SessionBus.post("Screen processed: ${lines.size} text lines; ${ocrLines.size} OCR lines.")
-                    }
+                    // The local model may paraphrase or invent option labels. Keep the
+                    // deterministic, screen-choice-validated suggestions authoritative.
+                    setPanelStatus("COMPLETE • VISIBLE CHOICES LOCKED")
+                    setOutput(instantSuggestions + "\n\nLocal AI scan finished. Its free-form answer text was not allowed to override the visible-choice matches.")
+                    SessionBus.post("Screen processed: ${lines.size} text lines; ${ocrLines.size} OCR lines. Visible-choice matching remained authoritative.")
                 }
             }
         }
